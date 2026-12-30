@@ -99,7 +99,20 @@
     return results.join(" · ");
   }
 
+  function comparePrice(price, suggested) {
+    if (!Number.isFinite(price) || !Number.isFinite(suggested) || price <= 0 || suggested <= 0) return "";
+    const suggestedCents = Math.round(suggested * 100);
+    if (!suggestedCents) return "";
+    const difference = Math.round(price * 100) - suggestedCents;
+    if (!difference) return "页面价与建议价相同";
+    const percent = (Math.abs(difference) * 100 / suggestedCents).toFixed(1);
+    return difference > 0
+      ? `页面价高于建议价 ${percent}% · 可尝试议价 ¥${difference / 100}`
+      : `页面价低于建议价 ${percent}%`;
+  }
+
   globalThis.XianzhiPageUtils = Object.freeze({
+    comparePrice,
     toPrice,
     chooseBestPrice,
     normalizeImageUrl,

@@ -2,16 +2,47 @@
   SETTINGS_KEY,
   buildAnalysisMessages,
   buildChatCompletionsUrl,
-  createDefaultSettings,
+  listingRisks,
   getChatCompletionText,
   getPublicSettings,
   mergeSettings,
   normalizeApiError,
-  parseModelResult,
-  sanitizeProduct
+  parseModelResult
 } from "./core.js";
 
 const controllers = new Map();
+const CACHE_KEY = "xianzhiEstimates";
+const CACHE_TTL = 24 * 60 * 60 * 1000;
+let cacheGeneration = 0;
+let cacheQueue = Promise.resolve();
+
+async function estimateKey(provider, productKey, messages) {
+  const data = JSON.stringify([productKey, provider.id, provider.baseUrl, provider.model, provider.temperature, messages]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(data));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// 串行更新，避免多个标签页同时写入时互相覆盖。
+function accessCache(key, result, generation) {
+  const operation = cacheQueue.then(async () => {
+    if (!key) return chrome.storage.local.remove(CACHE_KEY);
+    if (generation !== cacheGeneration) return;
+    const stored = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
+    const now = Date.now();
+    const entries = Array.isArray(stored)
+      ? stored.filter((item) => item?.savedAt <= now && now - item.savedAt < CACHE_TTL)
+      : [];
+    if (result) {
+      const next = [{ key, savedAt: now, result }, ...entries.filter((item) => item.key !== key)];
+      await chrome.storage.local.set({ [CACHE_KEY]: next.slice(0, 50) });
+    } else {
+      if (stored?.length > entries.length) await chrome.storage.local.set({ [CACHE_KEY]: entries });
+      return entries.find((item) => item.key === key);
+    }
+  });
+  cacheQueue = operation.catch(() => {});
+  return operation;
+}
 
 async function loadSettings() {
   const stored = await chrome.storage.local.get(SETTINGS_KEY);
@@ -49,7 +80,7 @@ function supportsJsonMode(provider) {
 
 function buildFormatRetryMessages(messages, previousText) {
   const retryInstruction = [
-    "上一条回复为空或不是有效的 JSON 对象。",
+    "上一条回复为空、格式错误或价格不合理。价格不得为负数，建议价须在合理区间内。",
     "请重新完成同一个估价任务，只输出一个完整 JSON 对象。",
     "不要输出 Markdown、代码围栏、思考过程、前言或结尾。"
   ].join("\n");
@@ -64,12 +95,10 @@ function buildFormatRetryMessages(messages, previousText) {
 async function callProvider(
   provider,
   messages,
-  requestId,
+  controller,
   { testOnly = false, jsonMode = false } = {}
 ) {
   assertProvider(provider);
-  const controller = new AbortController();
-  if (requestId) controllers.set(requestId, controller);
   const timeout = setTimeout(
     () => controller.abort(new DOMException("请求超时", "TimeoutError")),
     Math.max(5000, Math.min(180000, Number(provider.timeoutMs) || 60000))
@@ -115,12 +144,10 @@ async function callProvider(
     throw error;
   } finally {
     clearTimeout(timeout);
-    if (requestId) controllers.delete(requestId);
   }
 }
 
-async function analyzeWithRetry(provider, product, supplemental, requestId) {
-  const baseMessages = buildAnalysisMessages(product, supplemental);
+async function analyzeWithRetry(provider, baseMessages, controller) {
   const jsonMode = supportsJsonMode(provider);
   let messages = baseMessages;
   let previousText = "";
@@ -129,7 +156,7 @@ async function analyzeWithRetry(provider, product, supplemental, requestId) {
     previousText = await callProvider(
       provider,
       messages,
-      requestId,
+      controller,
       { jsonMode }
     );
     try {
@@ -202,23 +229,41 @@ async function handleMessage(message) {
     return { ok: true, settings: getPublicSettings(settings) };
   }
 
+  if (type === "CLEAR_CACHE") {
+    cacheGeneration += 1;
+    await accessCache(null);
+    return { ok: true };
+  }
+
   if (type === "ANALYZE") {
-    const settings = await loadSettings();
-    const providerId = message.providerId || settings.activeProvider;
-    const provider = settings.providers[providerId];
-    const product = sanitizeProduct(message.product);
-    const result = await analyzeWithRetry(
-      provider,
-      product,
-      message.supplemental,
-      message.requestId
-    );
-    return {
-      ok: true,
-      providerId,
-      providerName: provider.name,
-      result
-    };
+    const controller = new AbortController();
+    controllers.set(message.requestId, controller);
+    const generation = cacheGeneration;
+    try {
+      const settings = await loadSettings();
+      const providerId = message.providerId || settings.activeProvider;
+      const provider = settings.providers[providerId];
+      assertProvider(provider);
+      const messages = buildAnalysisMessages(message.product, message.supplemental);
+      const key = settings.cacheEnabled && message.productKey
+        ? await estimateKey(provider, message.productKey, messages) : null;
+      const entry = key && !message.forceRefresh
+        ? await accessCache(key, null, generation).catch(() => null) : null;
+      const hit = Array.isArray(entry?.result?.risks) ? entry : null;
+      if (controller.signal.aborted) throw new Error("请求已取消。");
+      const result = hit ? hit.result : await analyzeWithRetry(provider, messages, controller);
+      if (key && !hit && !controller.signal.aborted) {
+        await accessCache(key, result, generation).catch(() => {});
+      }
+      const risks = [...new Set([...listingRisks(message.product), ...result.risks])];
+      return {
+        ok: true, providerId, providerName: provider.name,
+        cachedAt: hit?.savedAt || null,
+        result: { ...result, risks }
+      };
+    } finally {
+      controllers.delete(message.requestId);
+    }
   }
 
   if (type === "CANCEL_ANALYSIS") {
@@ -237,7 +282,7 @@ async function handleMessage(message) {
         { role: "system", content: "只回答 OK。" },
         { role: "user", content: "连接测试" }
       ],
-      `test-${crypto.randomUUID()}`,
+      new AbortController(),
       { testOnly: true }
     );
     return { ok: true };

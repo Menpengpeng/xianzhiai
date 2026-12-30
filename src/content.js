@@ -1,9 +1,24 @@
 ﻿(() => {
   const ROOT_ID = "xianzhi-ai-extension-root";
-  const PRODUCT_URL_PATTERN = /(?:\/item(?:\/|\.|\?|$)|item\.htm|[?&]id=)/i;
+  const PRODUCT_URL_PATTERN = /\/item(?:\/|\.|$)/i;
   const pageUtils = globalThis.XianzhiPageUtils;
   let app = null;
-  let lastUrl = location.href;
+  let lastKey = productKey();
+  let routeTimer;
+
+  function productKey() {
+    const url = new URL(location.href);
+    return JSON.stringify([url.pathname, url.searchParams.get("id")]);
+  }
+
+  function unmountApp() {
+    if (!app) return;
+    if (app.requestId) {
+      void send({ type: "CANCEL_ANALYSIS", requestId: app.requestId }).catch(() => {});
+    }
+    app.host.remove();
+    app = null;
+  }
 
   function send(message) {
     return chrome.runtime.sendMessage(message).then((response) => {
@@ -136,27 +151,20 @@
       return { rect, style };
     }
 
-    const priceLeaves = Array.from(
-      document.querySelectorAll("span, strong, b, em, i, div")
-    );
-    const currencyElements = priceLeaves
-      .map((element) => ({ element, view: visibleRect(element), text: clean(element.textContent, 12) }))
-      .filter(({ element, view, text }) =>
-        view &&
-        /^[¥￥]$/.test(text) &&
-        !element.closest("header, nav, footer")
-      )
-      .slice(0, 60);
-    const numberElements = priceLeaves
-      .map((element) => ({ element, view: visibleRect(element), text: clean(element.textContent, 32) }))
-      .filter(({ element, view, text }) =>
-        view &&
-        element.children.length === 0 &&
-        /^\d[\d,]*(?:\.\d{1,2})?$/.test(text) &&
-        Number.parseFloat(view.style.fontSize) >= 20 &&
-        !element.closest("header, nav, footer")
-      )
-      .slice(0, 160);
+    const currencyElements = [];
+    const numberElements = [];
+    for (const element of document.querySelectorAll("span, strong, b, em, i, div")) {
+      if (currencyElements.length >= 60 && numberElements.length >= 160) break;
+      if (element.children.length) continue;
+      const text = element.textContent.trim();
+      const currency = currencyElements.length < 60 && /^[¥￥]$/.test(text);
+      const number = numberElements.length < 160 && /^\d[\d,]*(?:\.\d{1,2})?$/.test(text);
+      if ((!currency && !number) || element.closest("header, nav, footer")) continue;
+      const view = visibleRect(element);
+      if (!view) continue;
+      if (currency) currencyElements.push({ view, text });
+      else if (Number.parseFloat(view.style.fontSize) >= 20) numberElements.push({ view, text });
+    }
 
     for (const numberItem of numberElements) {
       const numberRect = numberItem.view.rect;
@@ -353,8 +361,6 @@
     const imageCount = findProductImageCount(jsonLd);
 
     return {
-      id: new URL(location.href).searchParams.get("id") || location.pathname.split("/").filter(Boolean).pop() || "",
-      url: location.href,
       title,
       description,
       price,
@@ -367,7 +373,7 @@
   }
 
   function looksLikeProductPage() {
-    return PRODUCT_URL_PATTERN.test(location.href) || Boolean(meta("product:price:amount"));
+    return PRODUCT_URL_PATTERN.test(location.pathname) || Boolean(meta("product:price:amount"));
   }
 
   function element(tag, className, text) {
@@ -379,7 +385,7 @@
 
   function formatMoney(value) {
     if (value === null || value === undefined || !Number.isFinite(Number(value))) return "信息不足";
-    return `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
+    return `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
   }
 
   async function copyText(text) {
@@ -501,7 +507,8 @@
       shadow,
       shell,
       publicSettings,
-      product: extractProduct(),
+      key: productKey(),
+      product: null,
       result: null,
       providerName: "",
       requestId: null,
@@ -533,6 +540,7 @@
     }
 
     function openDrawer() {
+      if (!state.analyzing && !state.result) renderProduct();
       drawer.classList.add("is-open");
       drawer.setAttribute("aria-hidden", "false");
       query("#xz-close").focus();
@@ -602,6 +610,10 @@
       parent.appendChild(section);
     }
 
+    function comparisonText(result) {
+      return pageUtils.comparePrice(result.pagePrice, result.suggestedPrice);
+    }
+
     function resultCopyText(result) {
       const range = result.priceRange.min === null || result.priceRange.max === null
         ? "信息不足"
@@ -610,6 +622,7 @@
         `商品：${state.product.title || "未命名商品"}`,
         `AI 建议价：${formatMoney(result.suggestedPrice)}`,
         `合理区间：${range}`,
+        comparisonText(result),
         `判断：${result.verdict}（${result.confidence}置信度）`,
         result.summary,
         result.factors.length ? `关键因素：\n- ${result.factors.join("\n- ")}` : "",
@@ -647,6 +660,8 @@
         )
       );
       resultRoot.appendChild(range);
+      const comparison = comparisonText(result);
+      if (comparison) resultRoot.appendChild(element("div", "xz-range", comparison));
 
       const verdict = element("div", "xz-verdict");
       verdict.append(
@@ -688,16 +703,18 @@
     }
 
     async function startAnalysis() {
-      if (state.analyzing) return;
+      if (state.analyzing || state.key !== productKey()) return;
       const providerId = providerSelect.value;
       if (!state.publicSettings.providers[providerId]?.configured) {
         query("#xz-setup-callout").classList.remove("xz-hidden");
         return;
       }
       state.analyzing = true;
-      state.requestId = crypto.randomUUID();
+      const requestId = crypto.randomUUID();
+      state.requestId = requestId;
+      const isCurrent = () => app === state && state.requestId === requestId && state.key === productKey();
       query("#xz-analyze").disabled = true;
-      query("#xz-analyze").textContent = "正在请求模型…";
+      query("#xz-analyze").textContent = "正在估价…";
       query("#xz-cancel-analysis").classList.remove("xz-hidden");
       query("#xz-status").textContent = "正在读取商品并生成估价，模型服务可能产生少量费用。";
       query("#xz-entry-label").textContent = "正在估价…";
@@ -708,13 +725,19 @@
           type: "ANALYZE",
           requestId: state.requestId,
           providerId,
+          productKey: state.key,
+          forceRefresh: Boolean(state.result),
           product: state.product,
           supplemental: query("#xz-supplemental").value
         });
+        if (!isCurrent()) return;
         state.providerName = response.providerName;
-        renderResult(response.result);
-        query("#xz-status").textContent = "估价已完成。";
+        renderResult({ ...response.result, pagePrice: state.product.price });
+        query("#xz-status").textContent = response.cachedAt
+          ? `已使用本地缓存（${new Date(response.cachedAt).toLocaleString("zh-CN")}），重新估价将请求模型。`
+          : "估价已完成。";
       } catch (error) {
+        if (!isCurrent()) return;
         query("#xz-status").textContent = error.message;
         query("#xz-entry-label").textContent = "AI 估价";
         toast(error.message);
@@ -752,8 +775,7 @@
       if (scope !== "session") {
         await send({ type: "SET_CLOSE_SCOPE", scope, origin: location.origin });
       }
-      state.host.remove();
-      app = null;
+      if (app === state) unmountApp();
     });
     query("#xz-settings").addEventListener("click", () => void openOptions());
     query("#xz-open-options").addEventListener("click", () => void openOptions());
@@ -779,14 +801,15 @@
       }
     });
 
-    renderProduct();
     renderProviders();
     clearResult();
     app = state;
     return state;
   }
 
-  async function initialize({ forceOpen = false } = {}) {
+  async function initialize({ forceOpen = false, reopen = false } = {}) {
+    const key = productKey();
+    if (app && app.key !== key) unmountApp();
     if (!looksLikeProductPage()) return;
     if (app?.host?.isConnected) {
       if (forceOpen) app.shadow.querySelector("#xz-entry")?.click();
@@ -794,13 +817,15 @@
     }
     try {
       const visibility = await send({ type: "GET_VISIBILITY", origin: location.origin });
+      if (key !== productKey()) return;
       if (!visibility.visible && !forceOpen) return;
       if (!visibility.visible && forceOpen) {
         await send({ type: "REENABLE", scope: "all", origin: location.origin });
       }
       const response = await send({ type: "GET_PUBLIC_SETTINGS" });
+      if (key !== productKey()) return;
       const mounted = mountApp(response.settings);
-      if (forceOpen) mounted?.shadow.querySelector("#xz-entry")?.click();
+      if (forceOpen || reopen) mounted?.shadow.querySelector("#xz-entry")?.click();
     } catch {
       // 页面功能不应因扩展初始化失败而受影响。
     }
@@ -820,10 +845,11 @@
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes.xianzhiSettings || !app) return;
+    const current = app;
     void send({ type: "GET_PUBLIC_SETTINGS" }).then((response) => {
+      if (current !== app) return;
       if (!response.settings.enabled || response.settings.disabledSites.includes(location.origin)) {
-        app.host.remove();
-        app = null;
+        unmountApp();
         return;
       }
       app.publicSettings = response.settings;
@@ -845,18 +871,22 @@
     }).catch(() => {});
   });
 
-  window.setInterval(() => {
-    if (location.href === lastUrl) return;
-    lastUrl = location.href;
-    if (app?.host?.isConnected) {
-      app.product = extractProduct();
-      app.result = null;
-      app.shadow.querySelector("#xz-product-title").textContent = app.product.title || "未识别到商品标题";
-      app.shadow.querySelector("#xz-entry-label").textContent = "AI 估价";
-    } else {
-      void initialize();
-    }
-  }, 1500);
+  function onRouteChange() {
+    const key = productKey();
+    if (key === lastKey) return;
+    lastKey = key;
+    const reopen = app?.shadow.querySelector("#xz-drawer")?.classList.contains("is-open");
+    unmountApp();
+    // 先移除旧商品，再给站点留出更新详情内容的时间。
+    window.clearTimeout(routeTimer);
+    routeTimer = window.setTimeout(() => void initialize({ reopen }), 300);
+  }
+
+  if (window.navigation) {
+    window.navigation.addEventListener("currententrychange", onRouteChange);
+  } else {
+    window.setInterval(onRouteChange, 1500);
+  }
 
   void initialize();
 })();

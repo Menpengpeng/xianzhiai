@@ -132,6 +132,8 @@ code { color: #4a4841; }
 .site-panel, .danger-zone { display: flex; justify-content: space-between; gap: 24px; margin-top: 18px; padding: 24px 26px; }
 .site-panel h2, .danger-zone h2 { margin-bottom: 6px; font-size: 20px; }
 .site-panel p, .danger-zone p { margin-bottom: 0; color: var(--muted); }
+.site-panel .switch-row, #clear-cache { flex-shrink: 0; align-self: center; }
+.site-panel .switch-row > span:first-child { margin-bottom: 0; }
 .disabled-sites { display: grid; gap: 8px; min-width: 300px; align-content: center; }
 .site-chip { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; background: #f6f6f3; }
 .site-chip button { border: 0; background: transparent; color: #315dcb; font-weight: 700; cursor: pointer; }

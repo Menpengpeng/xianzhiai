@@ -8,7 +8,11 @@ const textExtensions = new Set([".json", ".js", ".mjs", ".html", ".css", ".md", 
 function walk(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) return walk(fullPath);
+    if (entry.isDirectory()) {
+      if (entry.name === ".git" || entry.name === "node_modules") return [];
+      if (directory === root && /^xianzhi-ai-extension-v\d/.test(entry.name)) return [];
+      return walk(fullPath);
+    }
     return [fullPath];
   });
 }

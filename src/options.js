@@ -101,6 +101,7 @@ function renderForm() {
 
 function render() {
   $("#global-enabled").checked = settings.enabled;
+  $("#cache-enabled").checked = settings.cacheEnabled;
   renderProviderNav();
   renderForm();
   renderDisabledSites();
@@ -188,6 +189,31 @@ $("#global-enabled").addEventListener("change", async (event) => {
   showToast(settings.enabled ? "插件已启用" : "插件已全局停用");
 });
 
+async function clearCache() {
+  const response = await chrome.runtime.sendMessage({ type: "CLEAR_CACHE" });
+  if (!response?.ok) throw new Error(response?.error || "缓存清理失败");
+}
+
+$("#clear-cache").addEventListener("click", async () => {
+  try {
+    await clearCache();
+    showToast("估价缓存已清空");
+  } catch (error) {
+    showToast(error.message);
+  }
+});
+
+$("#cache-enabled").addEventListener("change", async (event) => {
+  try {
+    settings.cacheEnabled = event.target.checked;
+    await persist();
+    if (!settings.cacheEnabled) await clearCache();
+    showToast(settings.cacheEnabled ? "已启用估价缓存" : "已关闭并清空估价缓存");
+  } catch (error) {
+    showToast(error.message);
+  }
+});
+
 $("#temperature").addEventListener("input", (event) => {
   $("#temperature-value").value = event.target.value;
 });
@@ -207,7 +233,13 @@ $("#clear-key").addEventListener("click", async () => {
 });
 
 $("#reset-all").addEventListener("click", async () => {
-  if (!confirm("确定清除全部本地配置和 API Key 吗？此操作无法撤销。")) return;
+  if (!confirm("确定清除全部本地配置、估价缓存和 API Key 吗？此操作无法撤销。")) return;
+  try {
+    await clearCache();
+  } catch (error) {
+    showToast(error.message);
+    return;
+  }
   settings = createDefaultSettings();
   selectedProviderId = settings.activeProvider;
   await persist();

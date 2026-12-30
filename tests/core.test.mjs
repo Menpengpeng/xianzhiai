@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import {
   buildChatCompletionsUrl,
+  buildAnalysisMessages,
+  listingRisks,
   createDefaultSettings,
   mergeSettings,
   parseModelResult,
@@ -34,6 +36,33 @@ test("发送前隐藏手机号与邮箱", () => {
   assert.equal(product.price, 1299);
   assert.equal(product.description.includes("13800138000"), false);
   assert.equal(product.description.includes("seller@example.com"), false);
+});
+
+test("拒绝负数价格和超出已知边界的建议价", () => {
+  for (const [suggestedPrice, min, max] of [
+    [-1, null, null], [10, -1, 20], [null, null, -5], [9, 10, 20], [21, null, 20]
+  ]) {
+    assert.throws(() => parseModelResult({ suggestedPrice, priceRange: { min, max } }), /负数|超出/);
+  }
+  assert.equal(parseModelResult({ suggestedPrice: 0, priceRange: { min: 0, max: 10 } }).suggestedPrice, 0);
+  assert.equal(parseModelResult({ verdict: "信息不足" }).suggestedPrice, null);
+});
+
+test("按售卖物选择提示词，去除重复摘要并保留独有内容", () => {
+  const description = "iPhone 15 电池健康度为 90%";
+  const messages = buildAnalysisMessages({
+    title: "iPhone 15", description, visibleSummary: description + " 带原装盒"
+  });
+  assert.match(messages[0].content, /电池健康/);
+  assert.equal(messages[1].content.split(description).length, 2);
+  assert.match(messages[1].content, /带原装盒/);
+  assert.match(buildAnalysisMessages({ title: "iPhone 手机壳" })[0].content, /不按整机/);
+  assert.match(buildAnalysisMessages({ title: "RTX4060 游戏本" })[0].content, /电池循环/);
+});
+
+test("识别卖家描述中的非全款、租赁、站外付款和交付风险", () => {
+  assert.equal(listingRisks({ description: "仅定金，日租，私下转账，不含主机" }).length, 4);
+  assert.deepEqual(listingRisks({ title: "正常自用手机" }), []);
 });
 
 test("损坏设置会与默认值合并", () => {

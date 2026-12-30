@@ -34,6 +34,16 @@ test("视觉相邻的大号价格优先于错误的结构化高价", () => {
   assert.equal(price, 450);
 });
 
+test("价差以建议价为基准，价格缺失或为零时不提示议价", () => {
+  const { comparePrice } = globalThis.XianzhiPageUtils;
+  assert.match(comparePrice(1200, 900), /33\.3%.*¥300/);
+  assert.match(comparePrice(100.1, 100), /¥0\.1$/);
+  assert.equal(comparePrice(80, 100), "页面价低于建议价 20.0%");
+  assert.equal(comparePrice(100, 100), "页面价与建议价相同");
+  assert.equal(comparePrice(null, 100), "");
+  assert.equal(comparePrice(100, 0), "");
+});
+
 test("没有货币语义时不误取页面普通数字", () => {
   assert.equal(toPrice("18 张图片"), null);
   assert.equal(chooseBestPrice([{ text: "2014 款 Mac mini", fontSize: 24 }]), null);

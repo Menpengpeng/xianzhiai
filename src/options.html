@@ -105,10 +105,23 @@
       <div id="disabled-sites" class="disabled-sites"></div>
     </section>
 
+    <section class="site-panel">
+      <div>
+        <h2>本地估价缓存</h2>
+        <p>相同商品和配置可在 24 小时内复用结果，最多保存 50 条。关闭后清空缓存。</p>
+      </div>
+      <label class="switch-row">
+        <span>启用缓存</span>
+        <input id="cache-enabled" type="checkbox">
+        <span class="switch" aria-hidden="true"></span>
+      </label>
+      <button class="button" id="clear-cache" type="button">清空缓存</button>
+    </section>
+
     <section class="danger-zone">
       <div>
         <h2>重置本地数据</h2>
-        <p>清除全部 API Key、模型配置和关闭记录，恢复首次安装状态。</p>
+        <p>清除全部 API Key、模型配置、估价缓存和关闭记录，恢复首次安装状态。</p>
       </div>
       <button class="button danger" id="reset-all" type="button">全部重置</button>
     </section>
