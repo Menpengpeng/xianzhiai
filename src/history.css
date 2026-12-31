@@ -28,6 +28,7 @@ label, summary { cursor: pointer; font-weight: bold; }
 input { width: 18px; height: 18px; accent-color: #222; flex: none; }
 small { display: block; margin-left: 34px; }
 details { grid-column: 1 / -1; }
+details p { white-space: pre-line; }
 .similar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: #62625a; }
 .similar button { background: #fff9d3; border-color: #e8d020; }
 .favorites { margin: 20px 0; padding: 16px; border-radius: 16px; background: #fff9d3; }

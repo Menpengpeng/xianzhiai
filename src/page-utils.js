@@ -134,10 +134,65 @@
     ].filter(([, text]) => text);
   }
 
+  function compareSellerPrice(price, suggested) {
+    if (!Number.isFinite(price) || !Number.isFinite(suggested) || price <= 0 || suggested <= 0) return "";
+    const suggestedCents = Math.round(suggested * 100);
+    if (!suggestedCents) return "";
+    const difference = Math.round(price * 100) - suggestedCents;
+    if (!difference) return "当前标价与建议挂牌价相同";
+    const percent = (Math.abs(difference) * 100 / suggestedCents).toFixed(1);
+    return difference > 0
+      ? `当前标价高于建议挂牌价 ${percent}% · 建议下调 ¥${difference / 100}`
+      : `当前标价低于建议挂牌价 ${percent}% · 可尝试上调 ¥${Math.abs(difference) / 100}`;
+  }
+
+  function sellerGoalLabel(goal) {
+    return ({ fast: "快速出手", balanced: "均衡定价", high: "尽量卖高" })[goal] || "均衡定价";
+  }
+
+  function parseManualSamples(rawText) {
+    const lines = String(rawText || "").replace(/\r\n?/g, "\n").split("\n");
+    const samples = [];
+    const errors = [];
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index].trim();
+      if (!line) continue;
+      const match = line.match(/^(.*?)[\s,，:：\-—]*(?:¥|￥|RMB|CNY)?\s*([0-9][0-9,，]*(?:\.[0-9]{1,2})?)\s*元?\s*$/i);
+      if (!match) {
+        errors.push(`第 ${index + 1} 行未识别到价格`);
+        continue;
+      }
+      const price = Number(match[2].replace(/[,，]/g, ""));
+      if (!Number.isFinite(price) || price <= 0 || price > 100000000) {
+        errors.push(`第 ${index + 1} 行价格无效`);
+        continue;
+      }
+      if (samples.length >= 5) {
+        errors.push("最多使用前 5 条有效样本");
+        break;
+      }
+      const note = match[1].replace(/\s+/g, " ").trim().slice(0, 160) || "未注明成色/规格";
+      samples.push({ note, price });
+    }
+    let summary = null;
+    if (samples.length) {
+      const prices = samples.map((item) => item.price).sort((a, b) => a - b);
+      const count = prices.length;
+      const mid = Math.floor(count / 2);
+      const cents = (index) => Math.round(prices[index] * 100);
+      const median = Math.round((cents(mid) + cents(Math.floor((count - 1) / 2))) / 2) / 100;
+      summary = { count, min: prices[0], max: prices[count - 1], median };
+    }
+    return { samples, errors, summary };
+  }
+
   globalThis.XianzhiPageUtils = Object.freeze({
     customOffer,
     negotiationOptions,
     comparePrice,
+    compareSellerPrice,
+    sellerGoalLabel,
+    parseManualSamples,
     toPrice,
     chooseBestPrice,
     normalizeImageUrl,

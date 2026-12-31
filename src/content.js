@@ -573,6 +573,21 @@
             <select id="xz-provider" aria-label="模型提供商"></select>
           </section>
 
+          <section class="xz-card xz-mode-card" aria-label="分析模式">
+            <div class="xz-mode-tabs" role="radiogroup" aria-label="买家或卖家模式">
+              <button type="button" class="xz-mode-tab is-active" data-mode="buyer" role="radio" aria-checked="true">买家估价</button>
+              <button type="button" class="xz-mode-tab" data-mode="seller" role="radio" aria-checked="false">卖家挂牌</button>
+            </div>
+            <div class="xz-provider xz-hidden" id="xz-seller-goal-row">
+              <label for="xz-seller-goal">挂牌目标</label>
+              <select id="xz-seller-goal" aria-label="卖家挂牌目标">
+                <option value="fast">快速出手</option>
+                <option value="balanced" selected>均衡定价</option>
+                <option value="high">尽量卖高</option>
+              </select>
+            </div>
+          </section>
+
           <section class="xz-callout xz-hidden" id="xz-setup-callout">
             <strong>先完成模型配置</strong>
             <span>API Key 仅保存在当前浏览器，模型请求不经过插件后端。</span>
@@ -583,6 +598,13 @@
             <summary>补充商品信息</summary>
             <label for="xz-supplemental">可填写配件、维修史、电池健康等页面未展示的信息</label>
             <textarea id="xz-supplemental" rows="3" maxlength="2000" placeholder="例如：带原装电源，无维修，硬盘健康度 92%"></textarea>
+          </details>
+
+          <details class="xz-details" id="xz-samples-panel">
+            <summary>同类商品样本　<span id="xz-sample-status">可选</span></summary>
+            <label for="xz-samples">每行一条“成色或配置说明 + 价格”（最多 5 条），仅发给本次模型参考</label>
+            <textarea id="xz-samples" rows="3" maxlength="1000" placeholder="例如：&#10;95新带盒无修 3800&#10;9成新单机 3500"></textarea>
+            <div id="xz-sample-preview" class="xz-sample-preview" role="status" aria-live="polite"></div>
           </details>
 
           <details class="xz-details" id="xz-photos">
@@ -650,6 +672,8 @@
       key: productKey(),
       product: null,
       result: null,
+      mode: "buyer",
+      resultMode: null,
       providerName: "",
       requestId: null,
       analyzing: false
@@ -662,7 +686,49 @@
     const providerSelect = query("#xz-provider");
     const closeLayer = query("#xz-close-layer");
     const rewardLayer = query("#xz-reward-layer");
+    const sellerGoalRow = query("#xz-seller-goal-row");
+    const sellerGoalSelect = query("#xz-seller-goal");
+    const samplesInput = query("#xz-samples");
+    const samplePreview = query("#xz-sample-preview");
+    const sampleStatus = query("#xz-sample-status");
+    const modeButtons = Array.from(shadow.querySelectorAll(".xz-mode-tab"));
     let rewardReturnFocus = null;
+
+    function actionLabel() {
+      const isSeller = state.mode === "seller";
+      if (state.result && state.resultMode === state.mode) {
+        return isSeller ? "重新生成挂牌建议" : "重新估价";
+      }
+      return isSeller ? "生成挂牌建议" : "开始估价";
+    }
+
+    function updateSamplePreview() {
+      const parsed = pageUtils.parseManualSamples(samplesInput.value);
+      sampleStatus.textContent = parsed.samples.length ? `已识别 ${parsed.samples.length} / 5 条` : "可选";
+      const lines = [];
+      if (parsed.summary) {
+        const { count, min, max, median } = parsed.summary;
+        lines.push(count === 1
+          ? `样本标价 ${formatMoney(median)}`
+          : `已识别 ${count} 条 · ${formatMoney(min)}–${formatMoney(max)} · 中位 ${formatMoney(median)}`);
+      }
+      if (parsed.errors.length) lines.push(parsed.errors.join("；"));
+      samplePreview.textContent = lines.join(" · ");
+      samplePreview.classList.toggle("is-error", parsed.errors.length > 0);
+      return parsed;
+    }
+
+    function setMode(nextMode) {
+      if (state.analyzing) return;
+      state.mode = nextMode === "seller" ? "seller" : "buyer";
+      for (const button of modeButtons) {
+        const active = button.dataset.mode === state.mode;
+        button.classList.toggle("is-active", active);
+        button.setAttribute("aria-checked", String(active));
+      }
+      sellerGoalRow.classList.toggle("xz-hidden", state.mode !== "seller");
+      query("#xz-analyze").textContent = actionLabel();
+    }
 
     function toast(message) {
       const node = query("#xz-toast");
@@ -812,35 +878,66 @@
     }
 
     function comparisonText(result) {
-      return pageUtils.comparePrice(result.pagePrice, result.suggestedPrice);
+      return result.mode === "seller"
+        ? pageUtils.compareSellerPrice(result.pagePrice, result.suggestedPrice)
+        : pageUtils.comparePrice(result.pagePrice, result.suggestedPrice);
     }
 
     function resultCopyText(result) {
+      const isSeller = result.mode === "seller";
       const range = result.priceRange.min === null || result.priceRange.max === null
         ? "信息不足"
         : `${formatMoney(result.priceRange.min)}–${formatMoney(result.priceRange.max)}`;
       return [
         `商品：${state.product.title || "未命名商品"}`,
-        `AI 建议价：${formatMoney(result.suggestedPrice)}`,
+        isSeller
+          ? `AI 建议挂牌价（${pageUtils.sellerGoalLabel(result.goal)}）：${formatMoney(result.suggestedPrice)}`
+          : `AI 建议价：${formatMoney(result.suggestedPrice)}`,
         `合理区间：${range}`,
         comparisonText(result),
         `判断：${result.verdict}（${result.confidence}置信度）`,
         result.summary,
+        isSeller && result.pricingStrategy ? `挂牌策略：${result.pricingStrategy}` : "",
+        isSeller && result.optimizedTitle ? `优化标题：${result.optimizedTitle}` : "",
+        isSeller && result.optimizedDescription ? `优化描述：\n${result.optimizedDescription}` : "",
         result.factors.length ? `关键因素：\n- ${result.factors.join("\n- ")}` : "",
         result.risks.length ? `风险与缺失：\n- ${result.risks.join("\n- ")}` : "",
+        result.questions.length ? `${isSeller ? "建议补齐信息" : "建议确认"}：\n- ${result.questions.join("\n- ")}` : "",
         result.disclaimer
       ].filter(Boolean).join("\n");
     }
 
+    function renderComparisonCard(parent, heading, summary, footer) {
+      if (!summary) return;
+      const { count, min, max, median, difference } = summary;
+      const section = element("div", "xz-verdict");
+      const reference = count === 1 ? "该标价" : "中位价";
+      const delta = Number.isFinite(difference)
+        ? (difference === 0 ? `与${reference}持平`
+          : `比${reference}${difference > 0 ? "高" : "低"} ${formatMoney(Math.abs(difference))}`)
+        : "";
+      section.append(
+        element("strong", "", `${heading} · ${count} 件`),
+        element("span", "", count === 1 ? `仅一条参考价 ${formatMoney(median)}`
+          : `参考价 ${formatMoney(min)}–${formatMoney(max)} · 中位价 ${formatMoney(median)}`),
+        element("span", "", (delta ? `当前页面价${delta}。` : "") + footer)
+      );
+      parent.appendChild(section);
+    }
+
     function renderResult(result) {
+      const isSeller = result.mode === "seller";
       state.result = result;
+      state.resultMode = isSeller ? "seller" : "buyer";
       resultRoot.className = "xz-card xz-result";
       resultRoot.replaceChildren();
 
       const head = element("div", "xz-result-head");
       const priceBlock = element("span", "xz-price-block");
       priceBlock.append(
-        element("small", "", "AI 建议成交价"),
+        element("small", "", isSeller
+          ? `AI 建议挂牌价 · ${pageUtils.sellerGoalLabel(result.goal)}`
+          : "AI 建议成交价"),
         element("strong", "", formatMoney(result.suggestedPrice))
       );
       head.append(
@@ -851,7 +948,7 @@
 
       const range = element("div", "xz-range");
       range.append(
-        element("span", "", "合理区间"),
+        element("span", "", isSeller ? "建议区间" : "合理区间"),
         element(
           "strong",
           "",
@@ -863,77 +960,120 @@
       resultRoot.appendChild(range);
       const comparison = comparisonText(result);
       if (comparison) resultRoot.appendChild(element("div", "xz-range", comparison));
-      if (result.localPrices) {
-        const { count, min, max, median, difference } = result.localPrices;
-        const section = element("div", "xz-verdict");
-        const reference = count === 1 ? "该标价" : "中位价";
-        const delta = difference === 0 ? `与${reference}持平`
-          : `比${reference}${difference > 0 ? "高" : "低"} ${formatMoney(Math.abs(difference))}`;
-        section.append(
-          element("strong", "", `本地相似商品 · ${count} 件`),
-          element("span", "", count === 1 ? `仅一条标价 ${formatMoney(median)}`
-            : `标价 ${formatMoney(min)}–${formatMoney(max)} · 中位价 ${formatMoney(median)}`),
-          element("span", "", `当前页面价${delta}。仅参考近 24 小时本机估价记录，非成交价。`)
-        );
-        resultRoot.appendChild(section);
-      }
+      renderComparisonCard(
+        resultRoot,
+        "手动同类样本",
+        result.manualComparison,
+        "来自你本次填写的参考样本，请核对成色与配置差异。"
+      );
+      renderComparisonCard(
+        resultRoot,
+        "本地相似商品",
+        result.localPrices,
+        "仅参考近 24 小时本机估价记录，非成交价。"
+      );
 
       const verdict = element("div", "xz-verdict");
       verdict.append(
-        element("strong", "", `价格判断：${result.verdict}`),
+        element("strong", "", `${isSeller ? "挂牌判断" : "价格判断"}：${result.verdict}`),
         element("span", "", result.summary)
       );
       resultRoot.appendChild(verdict);
-      appendList(resultRoot, "关键依据", result.factors);
-      appendList(resultRoot, "风险与缺失", result.risks);
-      appendList(resultRoot, "建议向卖家确认", result.questions);
 
-      const styles = pageUtils.negotiationOptions(result);
-      const row = element("div", "xz-provider");
-      const label = element("label", "", "议价方式");
-      const select = element("select");
-      select.id = label.htmlFor = "xz-negotiation";
-      for (const [name] of styles) select.appendChild(element("option", "", name));
-      const custom = element("option", "", "自定义出价");
-      select.appendChild(custom);
-      const target = element("input", "xz-target");
-      target.inputMode = "decimal";
-      target.placeholder = "输入心理价位（元）";
-      target.setAttribute("aria-label", "心理价位（元）");
-      target.autocomplete = "off";
-      target.hidden = true;
-      const preview = element("div", "xz-range", styles[0][1]);
-      preview.setAttribute("aria-live", "polite");
-      row.append(label, select);
-      resultRoot.append(row, target, preview);
-      const actions = element("div", "xz-result-actions");
-      const negotiationButton = element("button", "xz-secondary", "复制议价话术");
-      negotiationButton.type = "button";
-      function updateOffer() {
-        target.hidden = !custom.selected;
-        const offer = custom.selected
-          ? pageUtils.customOffer(target.value, result.pagePrice)
-          : { text: styles[select.selectedIndex][1] };
-        preview.textContent = offer.text || offer.error;
-        negotiationButton.disabled = !offer.text;
+      if (isSeller) {
+        if (result.pricingStrategy) {
+          const strategy = element("section", "xz-result-section");
+          strategy.append(element("strong", "", "挂牌与调价策略"), element("div", "xz-range", result.pricingStrategy));
+          resultRoot.appendChild(strategy);
+        }
+        if (result.optimizedTitle) {
+          const titleBox = element("section", "xz-result-section");
+          const titleHead = element("div", "xz-copy-head");
+          const copyTitle = element("button", "xz-mini-copy", "复制标题");
+          copyTitle.type = "button";
+          copyTitle.addEventListener("click", async () => {
+            await copyText(result.optimizedTitle);
+            toast("优化标题已复制");
+          });
+          titleHead.append(element("strong", "", "优化标题"), copyTitle);
+          titleBox.append(titleHead, element("div", "xz-copy-box", result.optimizedTitle));
+          resultRoot.appendChild(titleBox);
+        }
+        if (result.optimizedDescription) {
+          const descBox = element("section", "xz-result-section");
+          const descHead = element("div", "xz-copy-head");
+          const copyDesc = element("button", "xz-mini-copy", "复制文案");
+          copyDesc.type = "button";
+          copyDesc.addEventListener("click", async () => {
+            await copyText(result.optimizedDescription);
+            toast("优化文案已复制");
+          });
+          descHead.append(element("strong", "", "优化商品描述"), copyDesc);
+          descBox.append(descHead, element("div", "xz-copy-box xz-pre", result.optimizedDescription));
+          resultRoot.appendChild(descBox);
+        }
+        appendList(resultRoot, "定价依据", result.factors);
+        appendList(resultRoot, "风险与缺失", result.risks);
+        appendList(resultRoot, "建议补齐信息", result.questions);
+        const copyButton = element("button", "xz-secondary", "复制完整挂牌建议");
+        copyButton.type = "button";
+        copyButton.addEventListener("click", async () => {
+          await copyText(resultCopyText(result));
+          toast("挂牌建议已复制");
+        });
+        resultRoot.appendChild(copyButton);
+      } else {
+        appendList(resultRoot, "关键依据", result.factors);
+        appendList(resultRoot, "风险与缺失", result.risks);
+        appendList(resultRoot, "建议向卖家确认", result.questions);
+
+        const styles = pageUtils.negotiationOptions(result);
+        const row = element("div", "xz-provider");
+        const label = element("label", "", "议价方式");
+        const select = element("select");
+        select.id = label.htmlFor = "xz-negotiation";
+        for (const [name] of styles) select.appendChild(element("option", "", name));
+        const custom = element("option", "", "自定义出价");
+        select.appendChild(custom);
+        const target = element("input", "xz-target");
+        target.inputMode = "decimal";
+        target.placeholder = "输入心理价位（元）";
+        target.setAttribute("aria-label", "心理价位（元）");
+        target.autocomplete = "off";
+        target.hidden = true;
+        const preview = element("div", "xz-range", styles[0][1]);
+        preview.setAttribute("aria-live", "polite");
+        row.append(label, select);
+        resultRoot.append(row, target, preview);
+        const actions = element("div", "xz-result-actions");
+        const negotiationButton = element("button", "xz-secondary", "复制议价话术");
+        negotiationButton.type = "button";
+        function updateOffer() {
+          target.hidden = !custom.selected;
+          const offer = custom.selected
+            ? pageUtils.customOffer(target.value, result.pagePrice)
+            : { text: styles[select.selectedIndex][1] };
+          preview.textContent = offer.text || offer.error;
+          negotiationButton.disabled = !offer.text;
+        }
+        target.addEventListener("input", updateOffer);
+        select.addEventListener("change", () => {
+          updateOffer();
+          if (custom.selected) target.focus();
+        });
+        negotiationButton.addEventListener("click", async () => {
+          await copyText(preview.textContent);
+          toast("议价话术已复制");
+        });
+        const copyButton = element("button", "xz-secondary", "复制估价结果");
+        copyButton.type = "button";
+        copyButton.addEventListener("click", async () => {
+          await copyText(resultCopyText(result));
+          toast("估价结果已复制");
+        });
+        actions.append(negotiationButton, copyButton);
+        resultRoot.appendChild(actions);
       }
-      target.addEventListener("input", updateOffer);
-      select.addEventListener("change", () => {
-        updateOffer();
-        if (custom.selected) target.focus();
-      });
-      negotiationButton.addEventListener("click", async () => {
-        await copyText(preview.textContent);
-        toast("议价话术已复制");
-      });
-      const copyButton = element("button", "xz-secondary", "复制估价结果");
-      copyButton.type = "button";
-      copyButton.addEventListener("click", async () => {
-        await copyText(resultCopyText(result));
-        toast("估价结果已复制");
-      });
-      actions.append(negotiationButton, copyButton);
-      resultRoot.appendChild(actions);
 
       const rewardButton = element("button", "xz-reward-button", "♡ 赞赏作者");
       rewardButton.type = "button";
@@ -943,8 +1083,8 @@
 
       query("#xz-disclaimer").textContent = `结果由 ${state.providerName} 生成。 ${result.disclaimer}`;
       query("#xz-entry-label").textContent = result.suggestedPrice === null
-        ? "查看估价"
-        : `${formatMoney(result.suggestedPrice)} 建议价`;
+        ? (isSeller ? "查看挂牌建议" : "查看估价")
+        : `${formatMoney(result.suggestedPrice)} ${isSeller ? "建议挂牌" : "建议价"}`;
     }
 
     const photos = setupPhotos(query, toast);
@@ -971,8 +1111,14 @@
           `允许将已选的 ${images.length} 张图片发送到 ${destination.origin} 的 ${model} 模型吗？\n图片可能包含隐私信息并产生额外费用。取消后可移除图片。`
         )) return;
       }
+      const mode = state.mode;
+      const goal = sellerGoalSelect.value;
+      const manualSamples = updateSamplePreview().samples;
       state.analyzing = true;
       photos.lock(true);
+      for (const button of modeButtons) button.disabled = true;
+      sellerGoalSelect.disabled = true;
+      samplesInput.disabled = true;
       const requestId = crypto.randomUUID();
       state.requestId = requestId;
       const progress = query("#xz-progress");
@@ -988,10 +1134,12 @@
       providerSelect.disabled = true;
       const isCurrent = () => app === state && state.requestId === requestId && state.key === productKey();
       query("#xz-analyze").disabled = true;
-      query("#xz-analyze").textContent = "正在估价…";
+      query("#xz-analyze").textContent = mode === "seller" ? "正在生成…" : "正在估价…";
       query("#xz-cancel-analysis").classList.remove("xz-hidden");
-      query("#xz-status").textContent = "正在读取商品并生成估价，模型服务可能产生少量费用。";
-      query("#xz-entry-label").textContent = "正在估价…";
+      query("#xz-status").textContent = mode === "seller"
+        ? "正在生成挂牌策略与优化文案，模型服务可能产生少量费用。"
+        : "正在读取商品并生成估价，模型服务可能产生少量费用。";
+      query("#xz-entry-label").textContent = mode === "seller" ? "正在生成…" : "正在估价…";
       progress.scrollIntoView({ block: "nearest" });
 
       try {
@@ -1001,7 +1149,10 @@
           requestId: state.requestId,
           providerId,
           productKey: state.key,
-          forceRefresh: Boolean(state.result),
+          mode,
+          goal,
+          manualSamples,
+          forceRefresh: Boolean(state.result && state.resultMode === mode),
           product: state.product,
           images,
           imageConsent: images.length ? { providerId, model, baseUrl } : undefined,
@@ -1009,15 +1160,23 @@
         });
         if (!isCurrent()) return;
         state.providerName = response.providerName;
-        renderResult({ ...response.result, pagePrice: state.product.price, localPrices: response.comparison });
+        renderResult({
+          ...response.result,
+          mode: response.mode || mode,
+          goal: response.goal || goal,
+          pagePrice: state.product.price,
+          localPrices: response.comparison,
+          manualComparison: response.manualComparison
+        });
         if (!drawer.inert) query("#xz-status").scrollIntoView({ block: "start" });
+        const doneLabel = mode === "seller" ? "挂牌建议已生成。" : "估价已完成。";
         query("#xz-status").textContent = response.cachedAt
-          ? `已使用本地缓存（${new Date(response.cachedAt).toLocaleString("zh-CN")}），重新估价将请求模型。`
-          : images.length ? `图文估价已完成（${images.length} 张图）。` : "估价已完成。";
+          ? `已使用本地缓存（${new Date(response.cachedAt).toLocaleString("zh-CN")}），重新操作将请求模型。`
+          : images.length ? `图文分析已完成（${images.length} 张图）。` : doneLabel;
       } catch (error) {
         if (!isCurrent()) return;
-        query("#xz-status").textContent = error.message + (state.result ? " 下方保留上次估价。" : "");
-        query("#xz-entry-label").textContent = state.result ? "查看上次估价" : "AI 估价";
+        query("#xz-status").textContent = error.message + (state.result ? " 下方保留上次结果。" : "");
+        query("#xz-entry-label").textContent = state.result ? "查看上次结果" : "AI 估价";
         toast(error.message);
       } finally {
         window.clearInterval(timer);
@@ -1025,17 +1184,24 @@
         query("#xz-preview").textContent = "";
         resultRoot.classList.remove("xz-hidden");
         providerSelect.disabled = false;
+        for (const button of modeButtons) button.disabled = false;
+        sellerGoalSelect.disabled = false;
+        samplesInput.disabled = false;
         state.analyzing = false;
         photos.lock(false);
         state.requestId = null;
         query("#xz-analyze").disabled = false;
-        query("#xz-analyze").textContent = state.result ? "重新估价" : "开始估价";
+        query("#xz-analyze").textContent = actionLabel();
         query("#xz-cancel-analysis").classList.add("xz-hidden");
         renderProviders();
       }
     }
 
     entry.addEventListener("click", openDrawer);
+    for (const button of modeButtons) {
+      button.addEventListener("click", () => setMode(button.dataset.mode));
+    }
+    samplesInput.addEventListener("input", updateSamplePreview);
     query("#xz-history").addEventListener("click", () => {
       void send({ type: "OPEN_HISTORY" }).catch((error) => toast(error.message));
     });

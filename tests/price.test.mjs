@@ -48,3 +48,15 @@ test("没有货币语义时不误取页面普通数字", () => {
   assert.equal(toPrice("18 张图片"), null);
   assert.equal(chooseBestPrice([{ text: "2014 款 Mac mini", fontSize: 24 }]), null);
 });
+
+test("卖家价差文案、目标标签和样本预览解析", () => {
+  const { compareSellerPrice, sellerGoalLabel, parseManualSamples } = globalThis.XianzhiPageUtils;
+  assert.match(compareSellerPrice(1200, 1000), /20\.0%.*建议下调 ¥200/);
+  assert.match(compareSellerPrice(800, 1000), /20\.0%.*可尝试上调 ¥200/);
+  assert.equal(compareSellerPrice(1000, 1000), "当前标价与建议挂牌价相同");
+  assert.equal(sellerGoalLabel("fast"), "快速出手");
+  assert.equal(sellerGoalLabel("high"), "尽量卖高");
+  assert.equal(sellerGoalLabel("unknown"), "均衡定价");
+  const parsed = parseManualSamples("95新 1200\n9成新 ¥1,000");
+  assert.deepEqual(parsed.summary, { count: 2, min: 1000, max: 1200, median: 1100 });
+});

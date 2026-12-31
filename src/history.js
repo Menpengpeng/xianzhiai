@@ -15,30 +15,52 @@ function node(tag, text = "") {
 const money = (value) => Number.isFinite(value) ? "¥" + value.toLocaleString("zh-CN") : "信息不足";
 const title = (entry) => entry.product.title || "未命名商品";
 const time = (entry) => new Date(entry.savedAt).toLocaleString("zh-CN");
+const formatMode = (e) => {
+  const parts = [];
+  if (e.mode === "seller") {
+    parts.push(`卖家挂牌 · ${XianzhiPageUtils.sellerGoalLabel(e.goal)}`);
+  } else {
+    parts.push(e.imageCount ? "买家图文" : "买家文字");
+  }
+  if (e.imageCount) parts.push(`${e.imageCount} 张图`);
+  if (e.sampleCount) parts.push(`参考样本 ${e.sampleCount} 条`);
+  return parts.join(" · ");
+};
 const fields = [
   ["商品", title],
   ["页面价", (e) => money(e.product.price)],
   ["建议价", (e) => money(e.result.suggestedPrice)],
   ["合理区间", ({ result: { priceRange: range } }) =>
     Number.isFinite(range.min) && Number.isFinite(range.max) ? money(range.min) + " – " + money(range.max) : "信息不足"],
-  ["价差", (e) => XianzhiPageUtils.comparePrice(e.product.price, e.result.suggestedPrice)],
+  ["价差", (e) => e.mode === "seller"
+    ? XianzhiPageUtils.compareSellerPrice(e.product.price, e.result.suggestedPrice)
+    : XianzhiPageUtils.comparePrice(e.product.price, e.result.suggestedPrice)],
   ["判断", (e) => e.result.verdict + " · " + e.result.confidence + "置信度"],
   ["摘要", (e) => e.result.summary],
+  ["挂牌策略", (e) => e.result.pricingStrategy || ""],
+  ["优化标题", (e) => e.result.optimizedTitle || ""],
+  ["优化描述", (e) => e.result.optimizedDescription || ""],
   ["关键依据", (e) => e.result.factors.join("\n")],
   ["风险提示", (e) => e.result.risks.join("\n")],
-  ["待确认", (e) => e.result.questions.join("\n")],
-  ["估价方式", (e) => e.imageCount ? `图文 · ${e.imageCount} 张` : "文字"],
+  ["待确认/补齐", (e) => e.result.questions.join("\n")],
+  ["分析方式", formatMode],
   ["估价模型", (e) => e.model],
   ["估价时间", time]
 ];
+
+function matchesMode(entry, mode) {
+  if (mode === "all") return true;
+  if (mode === "seller") return entry.mode === "seller";
+  if (mode === "image") return entry.mode !== "seller" && Boolean(entry.imageCount);
+  return entry.mode !== "seller" && !entry.imageCount;
+}
 
 function filterRecords() {
   const terms = $("#search").value.trim().toLowerCase().split(/\s+/);
   const mode = $("#mode").value;
   visible = entries.filter((entry) => {
     const text = [title(entry), entry.model].join(" ").toLowerCase();
-    return (mode === "all" || mode === (entry.imageCount ? "image" : "text")) &&
-      terms.every((term) => text.includes(term));
+    return matchesMode(entry, mode) && terms.every((term) => text.includes(term));
   });
   $("#records").replaceChildren(...visible.map(card));
   $("#empty").hidden = !entries.length || visible.length > 0;
@@ -108,18 +130,19 @@ function card(entry) {
     compare();
   };
   label.append(box, title(entry));
-  info.append(label, node("small", time(entry) + " · " + entry.model + (entry.imageCount ? ` · ${entry.imageCount} 张图` : " · 文字")));
+  info.append(label, node("small", time(entry) + " · " + entry.model + " · " + formatMode(entry)));
   const remove = node("button", "删除");
   remove.onclick = () => {
     if (confirm("删除该记录及对应缓存？")) refresh("DELETE_HISTORY", entry.key);
   };
   const details = node("details");
-  details.append(node("summary", "查看估价详情"));
+  details.append(node("summary", entry.mode === "seller" ? "查看挂牌建议详情" : "查看估价详情"));
   for (const [name, get] of fields.slice(3, -2)) {
     const value = get(entry);
     if (value) details.append(node("p", name + "　" + value));
   }
-  item.append(info, node("strong", `页面价 ${money(entry.product.price)}　建议价 ${money(entry.result.suggestedPrice)}`), remove, details);
+  const priceLabel = entry.mode === "seller" ? "建议挂牌" : "建议价";
+  item.append(info, node("strong", `页面价 ${money(entry.product.price)}　${priceLabel} ${money(entry.result.suggestedPrice)}`), remove, details);
   const local = similarListings(entry, entries);
   if (local) {
     const { count, median } = local.summary;

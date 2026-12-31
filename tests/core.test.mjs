@@ -8,8 +8,11 @@ import {
   listingRisks,
   createDefaultSettings,
   mergeSettings,
+  normalizeManualSamples,
+  parseManualSamples,
   parseModelResult,
-  sanitizeProduct
+  sanitizeProduct,
+  summarizeManualSamples
 } from "../src/core.js";
 
 test("补全兼容接口地址", () => {
@@ -98,4 +101,53 @@ test("损坏设置会与默认值合并", () => {
   assert.equal(settings.activeProvider, "deepseek");
   assert.equal(settings.providers.deepseek.model, "demo");
   assert.equal(Object.keys(settings.providers).length, Object.keys(createDefaultSettings().providers).length);
+});
+
+test("手动同类样本解析、脱敏、上限与中位数统计", () => {
+  const parsed = parseManualSamples([
+    "95新带盒 ¥3,800",
+    "联系 13800138000 自用 3500元",
+    "无价格描述行",
+    "9成新 0",
+    "全新未拆 4200",
+    "98新 4000",
+    "85新 3100",
+    "超出上限 9999"
+  ].join("\n"));
+  assert.equal(parsed.samples.length, 5);
+  assert.equal(parsed.errors.length, 3);
+  assert.doesNotMatch(JSON.stringify(parsed.samples), /13800138000/);
+  assert.deepEqual(parsed.summary, { count: 5, min: 3100, max: 4200, median: 3800 });
+  assert.deepEqual(summarizeManualSamples(parsed.samples, 4000), {
+    count: 5, min: 3100, max: 4200, median: 3800, difference: 200
+  });
+  assert.equal(normalizeManualSamples([{ note: "test@example.com 9成新", price: "3000" }])[0].note.includes("test@example.com"), false);
+});
+
+test("卖家模式提示词与结果解析保留换行并脱敏", () => {
+  const messages = buildAnalysisMessages(
+    { title: "iPhone 15 256G", price: 3900 },
+    "原装盒",
+    [],
+    { mode: "seller", goal: "fast", samples: [{ note: "95新", price: 3800 }] }
+  );
+  assert.match(messages[0].content, /卖家挂牌策略/);
+  assert.match(messages[0].content, /快速出手/);
+  assert.match(messages[1].content, /用户手动提供的同类商品样本/);
+  assert.match(messages[1].content, /3800/);
+
+  const result = parseModelResult({
+    suggestedPrice: 3750,
+    priceRange: { min: 3600, max: 3900 },
+    confidence: "中",
+    verdict: "建议降价",
+    summary: "略高于样本参考",
+    pricingStrategy: "首发 3799，3 天无咨询调至 3699",
+    optimizedTitle: "iPhone 15 256G 95新 带原装盒",
+    optimizedDescription: "成色良好\n\n\n联系 13800138000\n电池健康：【请填写】"
+  }, { mode: "seller", goal: "fast" });
+  assert.equal(result.optimizedTitle, "iPhone 15 256G 95新 带原装盒");
+  assert.match(result.optimizedDescription, /成色良好\n\n联系 \[已隐藏手机号\]\n电池健康：【请填写】/);
+  assert.match(result.pricingStrategy, /首发 3799/);
+  assert.throws(() => parseModelResult({ suggestedPrice: 4000, priceRange: { min: 3600, max: 3900 } }, { mode: "seller" }), /超出/);
 });

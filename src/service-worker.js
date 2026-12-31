@@ -1,5 +1,6 @@
 ﻿import {
   SETTINGS_KEY,
+  SELLER_GOALS,
   buildAnalysisMessages,
   buildChatCompletionsUrl,
   comparisonGroup,
@@ -9,9 +10,11 @@
   getPublicSettings,
   mergeSettings,
   normalizeApiError,
+  normalizeManualSamples,
   parseModelResult,
   previewSummary,
-  sanitizeProduct
+  sanitizeProduct,
+  summarizeManualSamples
 } from "./core.js";
 
 const controllers = new Map();
@@ -250,7 +253,7 @@ async function callProvider(
   }
 }
 
-async function analyzeWithRetry(provider, baseMessages, controller, progress) {
+async function analyzeWithRetry(provider, baseMessages, controller, progress, parseOptions) {
   const jsonMode = supportsJsonMode(provider);
   let messages = baseMessages;
   let previousText = "";
@@ -263,7 +266,7 @@ async function analyzeWithRetry(provider, baseMessages, controller, progress) {
       { jsonMode, progress }
     );
     try {
-      return parseModelResult(previousText);
+      return parseModelResult(previousText, parseOptions);
     } catch (error) {
       if (Array.isArray(baseMessages[1].content)) {
         throw new Error("图片估价返回格式异常。为避免重复发送图片，未自动重试。");
@@ -399,7 +402,11 @@ async function handleMessage(message, sender) {
           message.imageConsent?.model !== provider.model || message.imageConsent?.providerId !== providerId)) {
         throw new Error("请确认当前模型和图片发送地址后重试");
       }
-      const messages = buildAnalysisMessages(message.product, message.supplemental, images);
+      const mode = message.mode === "seller" ? "seller" : "buyer";
+      const goal = SELLER_GOALS[message.goal] ? message.goal : "balanced";
+      const samples = normalizeManualSamples(message.manualSamples);
+      const analysisOptions = { mode, goal, samples };
+      const messages = buildAnalysisMessages(message.product, message.supplemental, images, analysisOptions);
       const key = settings.cacheEnabled && message.productKey
         ? await digestKey(JSON.stringify([message.productKey, provider.id, provider.baseUrl, provider.model, provider.temperature, messages])) : null;
       const entry = key && !message.forceRefresh
@@ -413,17 +420,27 @@ async function handleMessage(message, sender) {
         }, { frameId: sender.frameId ?? 0 }).catch(() => {});
       } : undefined;
       if (progress && !hit) messages[0].content += "\n先输出 summary 字段，用一句话概括商品情况，不含金额或联系方式，再输出其他字段。";
-      const result = hit ? hit.result : await analyzeWithRetry(provider, messages, controller, progress);
+      const result = hit ? hit.result : await analyzeWithRetry(provider, messages, controller, progress, { mode, goal });
       const risks = [...new Set([...listingRisks(message.product), ...result.risks])];
+      const product = sanitizeProduct(message.product);
+      const manualComparison = summarizeManualSamples(samples, product.price) || undefined;
       let comparison;
       if (key && !controller.signal.aborted) {
-        const product = sanitizeProduct(message.product);
         const { title, price } = product;
         const page = sender.url ? new URL(sender.url) : null;
         const id = page?.searchParams.get("id") || page?.pathname.match(/^\/item\/(\d+)\/?$/)?.[1];
         const listing = /^\d{1,30}$/.test(id) ? await digestKey("item:" + id) : null;
         const group = listing ? comparisonGroup(product) : "";
-        const record = { product: { title, price }, listing, group, model: provider.model, imageCount: images.length, result: { ...result, risks } };
+        const record = {
+          product: { title, price },
+          listing,
+          group,
+          model: provider.model,
+          imageCount: images.length,
+          ...(mode === "seller" ? { mode: "seller", goal } : {}),
+          ...(samples.length ? { sampleCount: samples.length } : {}),
+          result: { ...result, risks }
+        };
         if (!hit) await accessCache({ key, record, generation, signal: controller.signal }).catch(() => {});
         if (group) {
           const entries = await accessCache({ generation }).catch(() => null);
@@ -433,8 +450,11 @@ async function handleMessage(message, sender) {
       if (controller.signal.aborted) throw new Error("请求已取消。");
       return {
         ok: true, providerId, providerName: provider.name,
+        mode,
+        ...(mode === "seller" ? { goal } : {}),
         cachedAt: hit?.savedAt || null,
         comparison,
+        manualComparison,
         result: { ...result, risks }
       };
     } finally {

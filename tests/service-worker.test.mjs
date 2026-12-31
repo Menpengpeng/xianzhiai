@@ -379,3 +379,61 @@ test("连续两次非 JSON 时返回可操作的错误", async () => {
   assert.match(response.error, /已自动重试一次/);
   assert.equal(requestBodies.length, 2);
 });
+
+test("卖家模式与手动样本按模式、目标和样本隔离缓存且不落盘样本原文", async () => {
+  await dispatch({ type: "CLEAR_CACHE" });
+  requestBodies = [];
+  fetchResponses = [
+    JSON.stringify({
+      suggestedPrice: 3600,
+      priceRange: { min: 3400, max: 3800 },
+      confidence: "中",
+      verdict: "建议降价",
+      summary: "偏高",
+      pricingStrategy: "首发 3650",
+      optimizedTitle: "iPhone 15 95新",
+      optimizedDescription: "自用无修\n带盒",
+      factors: ["成色"],
+      risks: [],
+      questions: []
+    }),
+    JSON.stringify({ suggestedPrice: 3850, priceRange: { min: 3700, max: 4000 }, confidence: "中", verdict: "当前挂价合适", summary: "可挂高" }),
+    JSON.stringify({ suggestedPrice: 3500, priceRange: { min: 3300, max: 3700 }, confidence: "中", verdict: "合理", summary: "买家视角" }),
+    JSON.stringify({ suggestedPrice: 3450, priceRange: { min: 3300, max: 3600 }, confidence: "中", verdict: "建议降价", summary: "换了样本" })
+  ];
+  const base = {
+    type: "ANALYZE",
+    productKey: "seller-item",
+    requestId: "seller-1",
+    product: { title: "iPhone 15 256G", price: 3900 },
+    manualSamples: [{ note: "卖家隐私备注样本", price: 3500 }, { note: "另一台", price: 3700 }]
+  };
+  const sellerFast = await dispatch({ ...base, mode: "seller", goal: "fast" });
+  assert.equal(sellerFast.ok, true);
+  assert.equal(sellerFast.mode, "seller");
+  assert.equal(sellerFast.goal, "fast");
+  assert.equal(sellerFast.result.optimizedTitle, "iPhone 15 95新");
+  assert.equal(sellerFast.result.optimizedDescription, "自用无修\n带盒");
+  assert.deepEqual(sellerFast.manualComparison, { count: 2, min: 3500, max: 3700, median: 3600, difference: 300 });
+  assert.equal(storage.xianzhiEstimates[0].mode, "seller");
+  assert.equal(storage.xianzhiEstimates[0].sampleCount, 2);
+  assert.doesNotMatch(JSON.stringify(storage.xianzhiEstimates), /卖家隐私备注样本/);
+
+  const sellerHigh = await dispatch({ ...base, mode: "seller", goal: "high" });
+  assert.equal(sellerHigh.result.suggestedPrice, 3850);
+  const buyer = await dispatch({ ...base, mode: "buyer" });
+  assert.equal(buyer.mode, "buyer");
+  assert.equal(buyer.result.suggestedPrice, 3500);
+  const differentSamples = await dispatch({
+    ...base,
+    mode: "seller",
+    goal: "fast",
+    manualSamples: [{ note: "不同价样本", price: 3400 }]
+  });
+  assert.equal(differentSamples.result.suggestedPrice, 3450);
+  assert.equal(requestBodies.length, 4);
+  const hit = await dispatch({ ...base, mode: "seller", goal: "fast" });
+  assert.ok(hit.cachedAt);
+  assert.equal(requestBodies.length, 4);
+  await dispatch({ type: "CLEAR_CACHE" });
+});
