@@ -15,6 +15,15 @@ test("页面标题会移除闲鱼站点后缀", () => {
   );
 });
 
+test("直接出价仅在建议价为正且低于标价时出现", () => {
+  const options = (price) => globalThis.XianzhiPageUtils.negotiationOptions({ pagePrice: 120, suggestedPrice: price });
+  assert.match(options(105).find(([name]) => name === "直接出价")[1], /¥105/);
+  for (const price of [null, 0, 120, 130]) {
+    assert.equal(options(price).length, 3);
+    assert.equal(options(price).some(([name]) => name === "直接出价"), false);
+  }
+});
+
 test("商品摘要会在推荐区域之前截断", () => {
   const text = "商品标题\n¥450.00\n品牌：Apple/苹果\n为你推荐\n推荐商品 ¥11492";
   assert.equal(trimRecommendationText(text), "商品标题\n¥450.00\n品牌：Apple/苹果");

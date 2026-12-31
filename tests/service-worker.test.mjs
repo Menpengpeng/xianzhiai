@@ -18,6 +18,7 @@ globalThis.chrome = {
     }
   },
   runtime: {
+    getURL: (path) => "chrome-extension://test/" + path,
     onInstalled: { addListener: () => {} },
     onMessage: {
       addListener: (listener) => {
@@ -39,9 +40,9 @@ globalThis.fetch = async (_url, options) => {
 
 await import("../src/service-worker.js");
 
-function dispatch(message) {
+function dispatch(message, sender = {}) {
   return new Promise((resolve) => {
-    messageListener(message, {}, resolve);
+    messageListener(message, sender, resolve);
   });
 }
 
@@ -129,6 +130,28 @@ test("缓存按商品、配置和请求内容隔离，支持刷新、过期、�
   assert.equal(await run(), 105);
   await dispatch({ type: "CLEAR_CACHE" });
   assert.equal(storage.xianzhiEstimates, undefined);
+});
+
+test("记录页隔离访问、脱敏、删除及过期清理", async () => {
+  const sender = { url: chrome.runtime.getURL("src/history.html") };
+  const read = () => dispatch({ type: "GET_HISTORY" }, sender);
+  fetchResponses = ['{"suggestedPrice":100}', '{"suggestedPrice":200}'];
+  for (const price of [120, 220]) {
+    await dispatch({
+      type: "ANALYZE", requestId: "history", productKey: "item-" + price,
+      product: { title: "手机 13800138000", price, description: "仅定金，未拆封" }
+    });
+  }
+  assert.equal((await dispatch({ type: "GET_HISTORY" })).ok, false);
+  const { entries } = await read();
+  assert.deepEqual(entries.map((e) => e.product.price), [220, 120]);
+  assert.doesNotMatch(JSON.stringify(entries), /13800138000|未拆封|test-key|item-220/);
+  assert.match(entries[0].result.risks[0], /全款/);
+  const remove = { type: "DELETE_HISTORY", key: entries[0].key };
+  assert.equal((await dispatch(remove)).ok, false);
+  assert.equal((await dispatch(remove, sender)).entries.length, 1);
+  storage.xianzhiEstimates[0].savedAt -= 86400000;
+  assert.deepEqual((await read()).entries, []);
 });
 
 test("连续两次非 JSON 时返回可操作的错误", async () => {

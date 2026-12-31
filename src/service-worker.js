@@ -7,7 +7,8 @@
   getPublicSettings,
   mergeSettings,
   normalizeApiError,
-  parseModelResult
+  parseModelResult,
+  sanitizeProduct
 } from "./core.js";
 
 const controllers = new Map();
@@ -23,21 +24,21 @@ async function estimateKey(provider, productKey, messages) {
 }
 
 // 串行更新，避免多个标签页同时写入时互相覆盖。
-function accessCache(key, result, generation) {
+function accessCache({ key, record, generation = cacheGeneration, clear, remove } = {}) {
   const operation = cacheQueue.then(async () => {
-    if (!key) return chrome.storage.local.remove(CACHE_KEY);
+    if (clear) return chrome.storage.local.remove(CACHE_KEY);
     if (generation !== cacheGeneration) return;
     const stored = (await chrome.storage.local.get(CACHE_KEY))[CACHE_KEY];
     const now = Date.now();
     const entries = Array.isArray(stored)
-      ? stored.filter((item) => item?.savedAt <= now && now - item.savedAt < CACHE_TTL)
+      ? stored.filter((item) => item?.key && item.key !== remove && item.savedAt <= now && now - item.savedAt < CACHE_TTL)
       : [];
-    if (result) {
-      const next = [{ key, savedAt: now, result }, ...entries.filter((item) => item.key !== key)];
+    if (record) {
+      const next = [{ key, savedAt: now, ...record }, ...entries.filter((item) => item.key !== key)];
       await chrome.storage.local.set({ [CACHE_KEY]: next.slice(0, 50) });
     } else {
       if (stored?.length > entries.length) await chrome.storage.local.set({ [CACHE_KEY]: entries });
-      return entries.find((item) => item.key === key);
+      return key ? entries.find((item) => item.key === key) : entries.filter((item) => item.product && item.result);
     }
   });
   cacheQueue = operation.catch(() => {});
@@ -171,7 +172,7 @@ async function analyzeWithRetry(provider, baseMessages, controller) {
   throw new Error("模型返回格式异常。");
 }
 
-async function handleMessage(message) {
+async function handleMessage(message, sender) {
   const type = message?.type;
 
   if (type === "GET_PUBLIC_SETTINGS") {
@@ -229,9 +230,20 @@ async function handleMessage(message) {
     return { ok: true, settings: getPublicSettings(settings) };
   }
 
+  if (type === "OPEN_HISTORY") {
+    await chrome.tabs.create({ url: chrome.runtime.getURL("src/history.html") });
+    return { ok: true };
+  }
+
+  if (type === "GET_HISTORY" || type === "DELETE_HISTORY") {
+    if (sender.url !== chrome.runtime.getURL("src/history.html")) throw new Error("请从估价记录页操作");
+    const entries = await accessCache({ remove: type === "DELETE_HISTORY" ? message.key : undefined });
+    return { ok: true, entries: entries || [] };
+  }
+
   if (type === "CLEAR_CACHE") {
     cacheGeneration += 1;
-    await accessCache(null);
+    await accessCache({ clear: true });
     return { ok: true };
   }
 
@@ -248,14 +260,16 @@ async function handleMessage(message) {
       const key = settings.cacheEnabled && message.productKey
         ? await estimateKey(provider, message.productKey, messages) : null;
       const entry = key && !message.forceRefresh
-        ? await accessCache(key, null, generation).catch(() => null) : null;
+        ? await accessCache({ key, generation }).catch(() => null) : null;
       const hit = Array.isArray(entry?.result?.risks) ? entry : null;
       if (controller.signal.aborted) throw new Error("请求已取消。");
       const result = hit ? hit.result : await analyzeWithRetry(provider, messages, controller);
-      if (key && !hit && !controller.signal.aborted) {
-        await accessCache(key, result, generation).catch(() => {});
-      }
       const risks = [...new Set([...listingRisks(message.product), ...result.risks])];
+      if (key && !hit && !controller.signal.aborted) {
+        const { title, price } = sanitizeProduct(message.product);
+        const record = { product: { title, price }, model: provider.model, result: { ...result, risks } };
+        await accessCache({ key, record, generation }).catch(() => {});
+      }
       return {
         ok: true, providerId, providerName: provider.name,
         cachedAt: hit?.savedAt || null,
@@ -291,8 +305,8 @@ async function handleMessage(message) {
   throw new Error("不支持的扩展消息");
 }
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  void handleMessage(message)
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  void handleMessage(message, sender)
     .then((response) => sendResponse(response))
     .catch((error) => sendResponse({ ok: false, error: error?.message || "操作失败" }));
   return true;

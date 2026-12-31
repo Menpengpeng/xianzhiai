@@ -74,6 +74,7 @@ $("#reenable-site").addEventListener("click", async (event) => {
   await refresh();
 });
 
+$("#open-history").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("src/history.html") }));
 $("#open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
 
 refresh().catch((error) => {

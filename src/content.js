@@ -467,6 +467,7 @@
             <span>点击“开始估价”后，将由你选择的模型生成价格建议和风险提示。</span>
           </section>
 
+          <button type="button" class="xz-secondary" id="xz-history">估价记录与商品对比 →</button>
           <p class="xz-disclaimer" id="xz-disclaimer">AI 建议仅供参考，不代表实时成交价或鉴定结论。</p>
         </main>
 
@@ -673,12 +674,21 @@
       appendList(resultRoot, "风险与缺失", result.risks);
       appendList(resultRoot, "建议向卖家确认", result.questions);
 
+      const styles = pageUtils.negotiationOptions(result);
+      const row = element("div", "xz-provider");
+      const label = element("label", "", "议价方式");
+      const select = element("select");
+      select.id = label.htmlFor = "xz-negotiation";
+      for (const [name] of styles) select.appendChild(element("option", "", name));
+      const preview = element("div", "xz-range", styles[0][1]);
+      select.addEventListener("change", () => { preview.textContent = styles[select.selectedIndex][1]; });
+      row.append(label, select);
+      resultRoot.append(row, preview);
       const actions = element("div", "xz-result-actions");
       const negotiationButton = element("button", "xz-secondary", "复制议价话术");
       negotiationButton.type = "button";
-      negotiationButton.disabled = !result.negotiationText;
       negotiationButton.addEventListener("click", async () => {
-        await copyText(result.negotiationText);
+        await copyText(preview.textContent);
         toast("议价话术已复制");
       });
       const copyButton = element("button", "xz-secondary", "复制估价结果");
@@ -752,6 +762,9 @@
     }
 
     entry.addEventListener("click", openDrawer);
+    query("#xz-history").addEventListener("click", () => {
+      void send({ type: "OPEN_HISTORY" }).catch((error) => toast(error.message));
+    });
     query("#xz-close").addEventListener("click", () => {
       closeLayer.classList.remove("xz-hidden");
       closeLayer.querySelector("input:checked")?.focus();

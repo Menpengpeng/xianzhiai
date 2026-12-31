@@ -23,6 +23,9 @@ const referencedFiles = [
   manifest.background.service_worker,
   manifest.action.default_popup,
   manifest.options_page,
+  "src/history.html",
+  "src/history.css",
+  "src/history.js",
   ...manifest.content_scripts.flatMap((item) => item.js),
   ...manifest.web_accessible_resources.flatMap((item) => item.resources),
   ...Object.values(manifest.icons),
@@ -43,7 +46,7 @@ for (const file of walk(root)) {
   if (text.includes("\uFFFD")) throw new Error(`发现乱码替代字符：${path.relative(root, file)}`);
 }
 
-for (const htmlFile of ["src/options.html", "src/popup.html"]) {
+for (const htmlFile of ["src/options.html", "src/popup.html", "src/history.html"]) {
   const html = fs.readFileSync(path.join(root, htmlFile), "utf8");
   if (/<script(?![^>]*\bsrc=)[^>]*>/i.test(html)) {
     throw new Error(`发现内联脚本，不符合扩展 CSP：${htmlFile}`);

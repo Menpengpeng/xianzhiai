@@ -111,7 +111,19 @@
       : `页面价低于建议价 ${percent}%`;
   }
 
+  function negotiationOptions(result) {
+    const offer = result.suggestedPrice > 0 && result.pagePrice > result.suggestedPrice;
+    return [
+      ["模型建议", result.negotiationText],
+      ["礼貌询价", "您好，我对这件商品挺感兴趣，请问价格还能优惠一些吗？"],
+      ["直接出价", offer && `您好，¥${result.suggestedPrice} 可以出吗？想先确认一下商品情况和配件清单。`],
+      ["包邮商量", "您好，请问这个价格包含运费吗？如果不含，可以商量一下包邮吗？"],
+      ["同城自提", "您好，方便同城验货自提吗？如果自提，价格能优惠多少？"]
+    ].filter(([, text]) => text);
+  }
+
   globalThis.XianzhiPageUtils = Object.freeze({
+    negotiationOptions,
     comparePrice,
     toPrice,
     chooseBestPrice,

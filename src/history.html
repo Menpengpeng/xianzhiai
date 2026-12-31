@@ -1,0 +1,28 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>估价记录与商品对比 · 闲值 AI</title>
+  <link rel="stylesheet" href="history.css">
+</head>
+<body>
+  <main>
+    <header><img src="../icons/icon48.png" alt="">闲值 AI</header>
+    <div class="bar">
+      <h1>估价记录</h1>
+      <button id="clear">清空记录和缓存</button>
+    </div>
+    <p>仅显示本机最近 24 小时的估价，最多 50 条。勾选 2～3 条记录即可并排对比。</p>
+    <div class="bar">
+      <strong id="status" role="status">正在读取…</strong>
+      <button id="reset" disabled>取消选择</button>
+    </div>
+    <div id="comparison"></div>
+    <section id="records" aria-label="估价记录"></section>
+    <p>页面价为估价时的标价。AI 建议仅供参考，不代表实时成交价或鉴定结论。</p>
+  </main>
+  <script src="page-utils.js"></script>
+  <script type="module" src="history.js"></script>
+</body>
+</html>
