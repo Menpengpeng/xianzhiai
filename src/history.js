@@ -1,6 +1,9 @@
-﻿const $ = (selector) => document.querySelector(selector);
+﻿import { similarListings } from "./core.js";
+
+const $ = (selector) => document.querySelector(selector);
 const selected = new Set();
 let entries = [];
+let visible = [];
 let expiryTimer;
 
 function node(tag, text = "") {
@@ -24,16 +27,58 @@ const fields = [
   ["关键依据", (e) => e.result.factors.join("\n")],
   ["风险提示", (e) => e.result.risks.join("\n")],
   ["待确认", (e) => e.result.questions.join("\n")],
+  ["估价方式", (e) => e.imageCount ? `图文 · ${e.imageCount} 张` : "文字"],
   ["估价模型", (e) => e.model],
   ["估价时间", time]
 ];
+
+function filterRecords() {
+  const terms = $("#search").value.trim().toLowerCase().split(/\s+/);
+  const mode = $("#mode").value;
+  visible = entries.filter((entry) => {
+    const text = [title(entry), entry.model].join(" ").toLowerCase();
+    return (mode === "all" || mode === (entry.imageCount ? "image" : "text")) &&
+      terms.every((term) => text.includes(term));
+  });
+  $("#records").replaceChildren(...visible.map(card));
+  $("#empty").hidden = !entries.length || visible.length > 0;
+  $("#export").disabled = !visible.length;
+  $("#export").textContent = `导出筛选结果 CSV（${visible.length}）`;
+  compare();
+}
+
+function csvCell(value) {
+  let text = String(value ?? "");
+  // 标题和模型输出来自外部，防止表格软件把它们当作公式执行。
+  if (/^\s*[=+@＝＋＠－-]/u.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function exportRecords() {
+  const columns = [
+    ["商品", title],
+    ["页面价（元）", (e) => e.product.price],
+    ["建议价（元）", (e) => e.result.suggestedPrice],
+    ["区间下限（元）", (e) => e.result.priceRange.min],
+    ["区间上限（元）", (e) => e.result.priceRange.max],
+    ...fields.slice(4)
+  ];
+  const rows = [columns.map(([name]) => name), ...visible.map((entry) => columns.map(([, get]) => get(entry)))];
+  const csv = rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+  const link = node("a");
+  link.href = url;
+  link.download = `xianzhi-estimates-${Date.now()}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
 
 function compare() {
   const chosen = entries.filter((e) => selected.has(e.key));
   $("#reset").disabled = !chosen.length;
   $("#clear").disabled = !entries.length;
   $("#status").textContent = entries.length
-    ? `共 ${entries.length} 条记录 · 已选 ${chosen.length} / 3`
+    ? `显示 ${visible.length} / ${entries.length} 条 · 已选 ${chosen.length} / 3`
     : "暂无记录。开启本地缓存后，新生成的估价会显示在这里。";
   for (const box of document.querySelectorAll("article input")) {
     box.checked = selected.has(box.value);
@@ -63,7 +108,7 @@ function card(entry) {
     compare();
   };
   label.append(box, title(entry));
-  info.append(label, node("small", time(entry) + " · " + entry.model));
+  info.append(label, node("small", time(entry) + " · " + entry.model + (entry.imageCount ? ` · ${entry.imageCount} 张图` : " · 文字")));
   const remove = node("button", "删除");
   remove.onclick = () => {
     if (confirm("删除该记录及对应缓存？")) refresh("DELETE_HISTORY", entry.key);
@@ -75,6 +120,24 @@ function card(entry) {
     if (value) details.append(node("p", name + "　" + value));
   }
   item.append(info, node("strong", `页面价 ${money(entry.product.price)}　建议价 ${money(entry.result.suggestedPrice)}`), remove, details);
+  const local = similarListings(entry, entries);
+  if (local) {
+    const { count, median } = local.summary;
+    const button = node("button", `对比相似商品（${count} 件）`);
+    button.onclick = () => {
+      selected.clear();
+      selected.add(entry.key);
+      const nearest = local.matches.sort((a, b) =>
+        Math.abs(a.product.price - entry.product.price) - Math.abs(b.product.price - entry.product.price));
+      for (const other of nearest.slice(0, 2)) selected.add(other.key);
+      compare();
+      $("#comparison").scrollIntoView({ block: "start" });
+    };
+    const row = node("div");
+    row.className = "similar";
+    row.append(button, node("span", count === 1 ? `另一件标价 ${money(median)}` : `标价中位数 ${money(median)} · 自动勾选价格最接近的两件`));
+    item.append(row);
+  }
   return item;
 }
 
@@ -86,8 +149,7 @@ async function refresh(type = "GET_HISTORY", key) {
     for (const id of selected) {
       if (!entries.some((e) => e.key === id)) selected.delete(id);
     }
-    $("#records").replaceChildren(...entries.map(card));
-    compare();
+    filterRecords();
     clearTimeout(expiryTimer);
     if (entries.length) {
       const expiry = Math.min(...entries.map((e) => e.savedAt)) + 86400000;
@@ -98,14 +160,60 @@ async function refresh(type = "GET_HISTORY", key) {
   }
 }
 
+function favoriteCard(item) {
+  const card = node("article");
+  const info = node("div");
+  const link = node("a", item.title);
+  link.href = "https://www.goofish.com/item?id=" + encodeURIComponent(item.id);
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  info.append(link, node("small", "最近识别于 " + new Date(item.checkedAt).toLocaleString("zh-CN")));
+  const delta = Math.round(item.initial * 100) - Math.round(item.latest * 100);
+  const price = node("strong", `收藏价 ${money(item.initial)} · 最近 ${money(item.latest)}`);
+  if (delta > 0) {
+    price.className = "drop";
+    price.append(" · 降了 " + money(delta / 100));
+  }
+  const remove = node("button", "取消收藏");
+  remove.onclick = () => {
+    if (confirm("取消收藏并删除该商品的价格记录？")) updateFavorites("remove", item.id);
+  };
+  card.append(info, price, remove);
+  return card;
+}
+
+async function updateFavorites(action = "list", id) {
+  try {
+    const response = await chrome.runtime.sendMessage({ type: "FAVORITES", action, id });
+    if (!response?.ok) throw new Error(response?.error || "读取收藏失败");
+    if (action !== "list") return;
+    const items = response.items;
+    const drops = items.filter((item) => item.latest < item.initial).length;
+    $("#favorites-heading").textContent = `我的收藏（${items.length}）` + (drops ? ` · ${drops} 件降价` : "");
+    $("#clear-favorites").disabled = !items.length;
+    $("#favorites").replaceChildren(...items.map(favoriteCard));
+    if (!items.length) $("#favorites").textContent = "在商品侧栏点击“收藏商品”，即可跟踪价格。";
+  } catch (error) {
+    $("#favorites").textContent = error.message;
+  }
+}
+
+$("#clear-favorites").onclick = () => {
+  if (confirm("清空全部收藏和对应的价格记录？估价缓存将保留。")) updateFavorites("clear");
+};
+$("#search").oninput = filterRecords;
+$("#mode").onchange = filterRecords;
+$("#export").onclick = exportRecords;
 $("#reset").onclick = () => {
   selected.clear();
   compare();
 };
 $("#clear").onclick = () => {
-  if (confirm("清空所有估价记录和本地估价缓存？")) refresh("CLEAR_CACHE");
+  if (confirm(`清空全部 ${entries.length} 条估价记录和本地缓存？包含筛选后未显示的记录。`)) refresh("CLEAR_CACHE");
 };
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.xianzhiEstimates) refresh();
+  if (area === "local" && changes.xianzhiFavorites) updateFavorites();
 });
+updateFavorites();
 refresh();

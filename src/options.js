@@ -84,7 +84,14 @@ function renderDisabledSites() {
   }
 }
 
+let visionRevision = 0;
+function resetVisionStatus() {
+  visionRevision += 1;
+  $("#vision-status").textContent = "";
+}
+
 function renderForm() {
+  resetVisionStatus();
   const provider = settings.providers[selectedProviderId];
   $("#provider-name").textContent = provider.name;
   $("#api-key").value = provider.apiKey || "";
@@ -92,6 +99,7 @@ function renderForm() {
   $("#base-url").value = provider.baseUrl || "";
   $("#timeout").value = String(provider.timeoutMs || 60000);
   $("#temperature").value = String(provider.temperature ?? 0.2);
+  $("#stream-enabled").checked = provider.stream === true;
   $("#temperature-value").value = String(provider.temperature ?? 0.2);
   $("#active-provider").checked = settings.activeProvider === provider.id;
   const docsLink = $("#docs-link");
@@ -115,6 +123,7 @@ function readProviderForm() {
     model: $("#model").value.trim(),
     baseUrl: $("#base-url").value.trim().replace(/\/+$/, ""),
     timeoutMs: Number($("#timeout").value),
+    stream: $("#stream-enabled").checked,
     temperature: Number($("#temperature").value)
   };
 }
@@ -151,6 +160,38 @@ $("#provider-form").addEventListener("submit", async (event) => {
     showToast("配置已保存");
   } catch (error) {
     showToast(error.message || "保存失败");
+  }
+});
+
+$("#provider-form").addEventListener("input", resetVisionStatus);
+
+$("#test-vision").addEventListener("click", async (event) => {
+  const provider = readProviderForm();
+  const button = event.currentTarget;
+  const status = $("#vision-status");
+  const revision = ++visionRevision;
+  const report = (state, text) => {
+    if (revision !== visionRevision) return;
+    status.dataset.state = state;
+    status.textContent = text;
+  };
+  if (!provider.apiKey || !provider.model || !provider.baseUrl) {
+    return report("error", "请先填写 API Key、模型和 Base URL。");
+  }
+  button.disabled = true;
+  try {
+    const origin = new URL(provider.baseUrl).origin;
+    if (!confirm(`向 ${origin} 的 ${provider.model} 发送一张随机数字图进行测试吗？可能产生费用。`)) return;
+    report("pending", "正在验证图片识别…");
+    if (!await ensureCustomHostPermission(provider)) throw new Error("未获得访问权限");
+    if (revision !== visionRevision) return;
+    const response = await chrome.runtime.sendMessage({ type: "TEST_VISION", provider });
+    if (!response?.ok) throw new Error(response?.error || "图片测试失败");
+    report("success", `${provider.model} 已正确识别测试图中的数字。`);
+  } catch (error) {
+    report("error", error.message || "图片测试失败");
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -233,9 +274,11 @@ $("#clear-key").addEventListener("click", async () => {
 });
 
 $("#reset-all").addEventListener("click", async () => {
-  if (!confirm("确定清除全部本地配置、估价缓存和 API Key 吗？此操作无法撤销。")) return;
+  if (!confirm("确定清除全部本地配置、商品收藏、估价缓存和 API Key 吗？此操作无法撤销。")) return;
   try {
     await clearCache();
+    const response = await chrome.runtime.sendMessage({ type: "FAVORITES", action: "clear" });
+    if (!response?.ok) throw new Error(response?.error || "清空收藏失败");
   } catch (error) {
     showToast(error.message);
     return;

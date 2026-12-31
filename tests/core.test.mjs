@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   buildChatCompletionsUrl,
   buildAnalysisMessages,
+  comparisonGroup,
+  similarListings,
   listingRisks,
   createDefaultSettings,
   mergeSettings,
@@ -63,6 +65,32 @@ test("按售卖物选择提示词，去除重复摘要并保留独有内容", ()
 test("识别卖家描述中的非全款、租赁、站外付款和交付风险", () => {
   assert.equal(listingRisks({ description: "仅定金，日租，私下转账，不含主机" }).length, 4);
   assert.deepEqual(listingRisks({ title: "正常自用手机" }), []);
+});
+
+test("同型号匹配区分容量、版本、配件和异常报价", () => {
+  const group = (title) => comparisonGroup({ title });
+  const phone = group("苹果15 Pro Max 256G 自用");
+  assert.ok(phone);
+  assert.equal(group("iPhone 15 ProMax 256 GB 5G"), phone);
+  assert.equal(group("苹果15PM 256G"), phone);
+  assert.notEqual(group("苹果15 Pro 256G"), phone);
+  assert.notEqual(group("苹果15 Pro Max 128G"), phone);
+  assert.notEqual(group("RTX 4070 Ti"), group("RTX4070"));
+  for (const title of ["苹果15手机壳", "出租 iPhone15", "RTX4060 游戏本", "手机"]) {
+    assert.equal(group(title), "");
+  }
+  assert.equal(comparisonGroup({ title: "苹果15", description: "仅定金" }), "");
+});
+
+test("标价中位数排除自身、重复商品、无效价格及旧版记录", () => {
+  const item = (listing, price, group = "demo") => ({ listing, group, product: { price } });
+  const current = item("a", 130);
+  const entries = [current, item("a", 150), item("b", 120), item("b", 10), item("c", 100),
+    item("d", 0), item("e", 50, "other"), item(null, 10)];
+  assert.deepEqual(similarListings(current, entries).summary,
+    { count: 2, min: 100, max: 120, median: 110, difference: 20 });
+  assert.equal(similarListings(current, [...entries, item("f", 1000)]).summary.median, 120);
+  assert.equal(similarListings(current, [current]), null);
 });
 
 test("损坏设置会与默认值合并", () => {

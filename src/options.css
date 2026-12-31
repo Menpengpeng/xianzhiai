@@ -121,6 +121,19 @@ code { color: #4a4841; }
 .docs-row a { color: #315dcb; font-weight: 700; text-decoration: none; }
 .docs-row a:hover { text-decoration: underline; }
 .docs-row a[hidden] { display: none; }
+.vision-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  background: #f6f6f3;
+}
+.vision-check > div { flex: 1 1 230px; min-width: 0; }
+#vision-status:not(:empty) { margin-top: 8px; font-weight: 700; overflow-wrap: anywhere; }
+#vision-status[data-state="success"] { color: #126640; }
+#vision-status[data-state="error"] { color: #a33425; }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
 .button { min-height: 42px; padding: 0 18px; border: 1px solid #222; border-radius: 10px; background: #fff; font-weight: 800; cursor: pointer; }
 .button:hover { transform: translateY(-1px); }

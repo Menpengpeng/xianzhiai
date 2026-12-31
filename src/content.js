@@ -59,22 +59,33 @@
         // 忽略页面中无效的结构化数据。
       }
     }
-    const itemId = new URL(location.href).searchParams.get("id") || "";
+    const itemId = new URL(location.href).searchParams.get("id") || location.pathname.match(/^\/item\/(\d+)\/?$/)?.[1];
     const pageTitle = pageUtils?.normalizePageTitle(document.title) || "";
 
     return products
       .map((product) => {
         const offer = Array.isArray(product.offers) ? product.offers[0] : product.offers || {};
         const name = clean(product.name, 300);
-        const references = [product.url, product["@id"], offer.url].filter(Boolean).join(" ");
+        const ids = [product.url, product["@id"], offer.url].map((value) => {
+          if (typeof value !== "string") return null;
+          try {
+            const url = new URL(value, location.origin);
+            if (!PRODUCT_URL_PATTERN.test(url.pathname)) return null;
+            return url.searchParams.get("id") || url.pathname.match(/^\/item\/(\d+)\/?$/)?.[1];
+          } catch {
+            return null;
+          }
+        }).filter(Boolean);
+        if (itemId && ids.length && !ids.includes(itemId)) return null;
         let score = 0;
         if (/^(?:为你推荐|猜你喜欢|相关推荐|相似推荐)$/.test(name)) score -= 200;
-        if (itemId && references.includes(itemId)) score += 120;
+        if (itemId && ids.includes(itemId)) score += 120;
         if (name && pageTitle && (pageTitle.includes(name) || name.includes(pageTitle))) score += 80;
         score += Math.min(clean(product.description, 1000).length, 400) / 20;
         score += Math.min(structuredImageCount(product), 20) * 3;
         return { product, score };
       })
+      .filter(Boolean)
       .sort((left, right) => right.score - left.score)[0]?.product || {};
   }
 
@@ -404,6 +415,117 @@
     }
   }
 
+  function setupPhotos(query, notify) {
+    const panel = query("#xz-photos");
+    const choices = query("#xz-photo-choices");
+    const selected = new Map();
+    const status = query("#xz-photo-status");
+    let busy = false;
+
+    async function add(source, key) {
+      if (busy) return;
+      if (selected.has(key)) return notify("已选中这张图片");
+      if (selected.size >= 3) return notify("最多选择 3 张图片");
+      busy = true;
+      status.textContent = "正在处理图片…";
+      let bitmap;
+      try {
+        if (typeof source === "string") {
+          const image = new Image();
+          image.crossOrigin = "anonymous";
+          image.referrerPolicy = "no-referrer";
+          image.src = source;
+          const timeout = window.setTimeout(() => image.removeAttribute("src"), 10000);
+          try {
+            await image.decode();
+          } finally {
+            window.clearTimeout(timeout);
+          }
+          bitmap = await createImageBitmap(image);
+        } else {
+          if (!["image/jpeg", "image/png", "image/webp"].includes(source.type) || source.size > 10 * 1024 * 1024) {
+            return notify("请选择 10 MB 以内的 JPG、PNG 或 WebP 图片");
+          }
+          bitmap = await createImageBitmap(source);
+        }
+        const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+        const canvas = element("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", 0.82);
+        if (data.length > 1600000) return notify("图片过大，请选择更小的图片");
+        const button = element("button", "xz-photo", "移除");
+        button.type = "button";
+        // 将本地预览隔离在封闭的影子根中，避免页面直接读取像素。
+        const preview = element("span");
+        canvas.style.cssText = "display:block;width:100%;height:80px;object-fit:contain";
+        preview.attachShadow({ mode: "closed" }).append(canvas);
+        button.prepend(preview);
+        button.onclick = () => {
+          selected.delete(key);
+          button.remove();
+          updateCount();
+        };
+        selected.set(key, data);
+        query("#xz-selected").append(button);
+      } catch {
+        notify("图片无法读取，请改选本地图片");
+      } finally {
+        bitmap?.close();
+        busy = false;
+        updateCount();
+      }
+    }
+
+    function updateCount() {
+      status.textContent = selected.size ? `已选 ${selected.size} / 3 张` : "默认仅文字";
+    }
+
+    panel.addEventListener("toggle", () => {
+      if (!panel.open) return;
+      choices.replaceChildren();
+      const seen = new Set();
+      for (const image of document.images) {
+        if (isNonProductImageArea(image) || image.naturalWidth < 100 || image.naturalHeight < 100) continue;
+        const src = imageSource(image);
+        const key = pageUtils.normalizeImageUrl(src);
+        if (!/^https:\/\//i.test(src) || !key || seen.has(key)) continue;
+        seen.add(key);
+        const button = element("button", "xz-photo");
+        button.type = "button";
+        button.setAttribute("aria-label", `选择页面图片 ${seen.size}`);
+        const thumb = element("canvas");
+        const ratio = Math.min(1, 200 / Math.max(image.naturalWidth, image.naturalHeight));
+        thumb.width = Math.max(1, Math.round(image.naturalWidth * ratio));
+        thumb.height = Math.max(1, Math.round(image.naturalHeight * ratio));
+        thumb.getContext("2d").drawImage(image, 0, 0, thumb.width, thumb.height);
+        button.append(thumb);
+        button.onclick = () => add(src, key);
+        choices.append(button);
+        if (seen.size >= 12) break;
+      }
+    });
+    query("#xz-local-photo").onclick = () => {
+      const input = element("input");
+      input.type = "file";
+      input.accept = "image/jpeg,image/png,image/webp";
+      input.onchange = () => {
+        const file = input.files[0];
+        if (file) void add(file, file);
+      };
+      input.click();
+    };
+    return {
+      get busy() { return busy; },
+      values: () => Array.from(selected.values()),
+      lock(locked) { panel.inert = locked; }
+    };
+  }
+
   function mountApp(publicSettings) {
     if (document.getElementById(ROOT_ID)) return app;
 
@@ -421,8 +543,9 @@
       <button type="button" class="xz-entry" id="xz-entry" aria-label="打开闲值 AI 估价">
         <span class="xz-entry-logo" aria-hidden="true">闲</span>
         <span id="xz-entry-label">AI 估价</span>
+        <span id="xz-drop" hidden></span>
       </button>
-      <aside class="xz-drawer" id="xz-drawer" aria-label="闲值 AI 估价侧栏" aria-hidden="true">
+      <aside class="xz-drawer" id="xz-drawer" aria-label="闲值 AI 估价侧栏" aria-hidden="true" inert>
         <header class="xz-header">
           <span class="xz-logo" aria-hidden="true">闲</span>
           <span class="xz-brand"><strong>闲值 AI</strong><small>第三方 AI 助手 · 非闲鱼官方</small></span>
@@ -441,6 +564,10 @@
             <span class="xz-success" id="xz-product-status">读取中</span>
           </section>
 
+          <section id="xz-watch" class="xz-card" hidden>
+            <span id="xz-watch-price" role="status"></span>
+            <button type="button" id="xz-watch-toggle" disabled>收藏商品</button>
+          </section>
           <section class="xz-card xz-provider">
             <label for="xz-provider">本次使用</label>
             <select id="xz-provider" aria-label="模型提供商"></select>
@@ -458,16 +585,28 @@
             <textarea id="xz-supplemental" rows="3" maxlength="2000" placeholder="例如：带原装电源，无维修，硬盘健康度 92%"></textarea>
           </details>
 
+          <details class="xz-details" id="xz-photos">
+            <summary>图片估价　<span id="xz-photo-status">默认仅文字</span></summary>
+            <p>请选择支持图片的模型。点击页面图片或添加本地图片，最多 3 张。请避开人脸、地址等隐私信息。</p>
+            <div id="xz-photo-choices"></div>
+            <button type="button" class="xz-secondary" id="xz-local-photo">添加本地图片</button>
+            <div id="xz-selected" aria-label="将发送的图片"></div>
+          </details>
           <button type="button" class="xz-primary" id="xz-analyze">开始估价</button>
           <button type="button" class="xz-secondary xz-hidden" id="xz-cancel-analysis">取消分析</button>
           <div class="xz-status" id="xz-status" role="status" aria-live="polite"></div>
+          <section class="xz-card xz-progress xz-hidden" id="xz-progress">
+            <strong id="xz-stage">等待模型响应</strong>
+            <span id="xz-elapsed"></span>
+            <div id="xz-preview"></div>
+          </section>
 
           <section class="xz-card xz-empty-result" id="xz-result" aria-live="polite">
             <strong>准备就绪</strong>
             <span>点击“开始估价”后，将由你选择的模型生成价格建议和风险提示。</span>
           </section>
 
-          <button type="button" class="xz-secondary" id="xz-history">估价记录与商品对比 →</button>
+          <button type="button" class="xz-secondary" id="xz-history">收藏、估价记录与对比 →</button>
           <p class="xz-disclaimer" id="xz-disclaimer">AI 建议仅供参考，不代表实时成交价或鉴定结论。</p>
         </main>
 
@@ -540,17 +679,73 @@
       }
     }
 
+    const itemId = new URL(location.href).searchParams.get("id") || location.pathname.match(/^\/item\/(\d+)\/?$/)?.[1];
+    const watchButton = query("#xz-watch-toggle");
+    let favorite;
+    let observedPrice = null;
+
+    function showFavorite(item) {
+      favorite = item;
+      watchButton.textContent = item ? "取消收藏" : "收藏商品";
+      watchButton.disabled = false;
+      const drop = query("#xz-drop");
+      const delta = item && observedPrice > 0 ? Math.round(item.initial * 100) - Math.round(observedPrice * 100) : 0;
+      drop.hidden = delta <= 0;
+      drop.textContent = delta > 0 ? `降了 ${formatMoney(delta / 100)}` : "";
+      const change = observedPrice > 0 ? drop.textContent || (delta < 0 ? "已涨价" : "价格未变") : "等待识别标价";
+      query("#xz-watch-price").textContent = item
+        ? `收藏价 ${formatMoney(item.initial)} · ${change}`
+        : "收藏后再次访问时提醒降价";
+    }
+
+    async function watch(action, product) {
+      if (app !== state || state.key !== productKey()) return;
+      try {
+        const response = await send({
+          type: "FAVORITES", action, id: itemId,
+          product: product && { title: product.title, price: product.price }
+        });
+        if (app !== state || state.key !== productKey()) return;
+        showFavorite(response.item);
+        if (action === "get" && response.item) {
+          // 只在已收藏商品上补读一次价格，避免每个详情页都扫描布局。
+          window.setTimeout(() => {
+            if (app !== state || state.key !== productKey() || !favorite) return;
+            const current = extractProduct();
+            observedPrice = current.price;
+            showFavorite(favorite);
+            if (current.title && current.price > 0) void watch("check", current);
+          }, 1200);
+        }
+      } catch (error) {
+        watchButton.disabled = false;
+        if (action !== "check") toast(error.message);
+      }
+    }
+
+    watchButton.addEventListener("click", (event) => {
+      if (!event.isTrusted) return;
+      watchButton.disabled = true;
+      if (favorite) void watch("remove");
+      else {
+        renderProduct();
+        void watch("save", state.product);
+      }
+    });
+
     function openDrawer() {
       if (!state.analyzing && !state.result) renderProduct();
+      drawer.inert = false;
       drawer.classList.add("is-open");
       drawer.setAttribute("aria-hidden", "false");
       query("#xz-close").focus();
     }
 
     function closeDrawer() {
+      entry.focus();
+      drawer.inert = true;
       drawer.classList.remove("is-open");
       drawer.setAttribute("aria-hidden", "true");
-      entry.focus();
     }
 
     function openReward(trigger) {
@@ -566,12 +761,17 @@
 
     function renderProduct() {
       state.product = extractProduct();
+      observedPrice = state.product.price;
+      if (favorite) showFavorite(favorite);
       query("#xz-product-title").textContent = state.product.title || "未识别到商品标题";
       query("#xz-product-meta").textContent = [
         state.product.price === null ? "价格未识别" : `页面价 ${formatMoney(state.product.price)}`,
         state.product.imageCount ? `${state.product.imageCount} 张图片` : ""
       ].filter(Boolean).join(" · ");
       query("#xz-product-status").textContent = state.product.title ? "✓ 已识别" : "需补充";
+      if (favorite && state.product.price > 0 && state.product.price !== favorite.latest) {
+        void watch("check", state.product);
+      }
     }
 
     function renderProviders() {
@@ -663,6 +863,20 @@
       resultRoot.appendChild(range);
       const comparison = comparisonText(result);
       if (comparison) resultRoot.appendChild(element("div", "xz-range", comparison));
+      if (result.localPrices) {
+        const { count, min, max, median, difference } = result.localPrices;
+        const section = element("div", "xz-verdict");
+        const reference = count === 1 ? "该标价" : "中位价";
+        const delta = difference === 0 ? `与${reference}持平`
+          : `比${reference}${difference > 0 ? "高" : "低"} ${formatMoney(Math.abs(difference))}`;
+        section.append(
+          element("strong", "", `本地相似商品 · ${count} 件`),
+          element("span", "", count === 1 ? `仅一条标价 ${formatMoney(median)}`
+            : `标价 ${formatMoney(min)}–${formatMoney(max)} · 中位价 ${formatMoney(median)}`),
+          element("span", "", `当前页面价${delta}。仅参考近 24 小时本机估价记录，非成交价。`)
+        );
+        resultRoot.appendChild(section);
+      }
 
       const verdict = element("div", "xz-verdict");
       verdict.append(
@@ -680,13 +894,34 @@
       const select = element("select");
       select.id = label.htmlFor = "xz-negotiation";
       for (const [name] of styles) select.appendChild(element("option", "", name));
+      const custom = element("option", "", "自定义出价");
+      select.appendChild(custom);
+      const target = element("input", "xz-target");
+      target.inputMode = "decimal";
+      target.placeholder = "输入心理价位（元）";
+      target.setAttribute("aria-label", "心理价位（元）");
+      target.autocomplete = "off";
+      target.hidden = true;
       const preview = element("div", "xz-range", styles[0][1]);
-      select.addEventListener("change", () => { preview.textContent = styles[select.selectedIndex][1]; });
+      preview.setAttribute("aria-live", "polite");
       row.append(label, select);
-      resultRoot.append(row, preview);
+      resultRoot.append(row, target, preview);
       const actions = element("div", "xz-result-actions");
       const negotiationButton = element("button", "xz-secondary", "复制议价话术");
       negotiationButton.type = "button";
+      function updateOffer() {
+        target.hidden = !custom.selected;
+        const offer = custom.selected
+          ? pageUtils.customOffer(target.value, result.pagePrice)
+          : { text: styles[select.selectedIndex][1] };
+        preview.textContent = offer.text || offer.error;
+        negotiationButton.disabled = !offer.text;
+      }
+      target.addEventListener("input", updateOffer);
+      select.addEventListener("change", () => {
+        updateOffer();
+        if (custom.selected) target.focus();
+      });
       negotiationButton.addEventListener("click", async () => {
         await copyText(preview.textContent);
         toast("议价话术已复制");
@@ -712,22 +947,52 @@
         : `${formatMoney(result.suggestedPrice)} 建议价`;
     }
 
+    const photos = setupPhotos(query, toast);
+
     async function startAnalysis() {
       if (state.analyzing || state.key !== productKey()) return;
+      if (photos.busy) return toast("请等待图片处理完成");
       const providerId = providerSelect.value;
       if (!state.publicSettings.providers[providerId]?.configured) {
         query("#xz-setup-callout").classList.remove("xz-hidden");
         return;
       }
+      const images = photos.values();
+      const { model, baseUrl } = state.publicSettings.providers[providerId];
+      if (images.length) {
+        let destination;
+        try {
+          destination = new URL(baseUrl);
+          if (!["http:", "https:"].includes(destination.protocol)) throw new Error();
+        } catch {
+          return toast("模型地址格式不正确，请检查设置中的 Base URL");
+        }
+        if (!window.confirm(
+          `允许将已选的 ${images.length} 张图片发送到 ${destination.origin} 的 ${model} 模型吗？\n图片可能包含隐私信息并产生额外费用。取消后可移除图片。`
+        )) return;
+      }
       state.analyzing = true;
+      photos.lock(true);
       const requestId = crypto.randomUUID();
       state.requestId = requestId;
+      const progress = query("#xz-progress");
+      query("#xz-stage").textContent = "等待模型响应";
+      query("#xz-preview").textContent = "";
+      query("#xz-elapsed").textContent = "0 秒";
+      const started = Date.now();
+      const timer = window.setInterval(() => {
+        query("#xz-elapsed").textContent = Math.floor((Date.now() - started) / 1000) + " 秒";
+      }, 1000);
+      progress.classList.remove("xz-hidden");
+      resultRoot.classList.add("xz-hidden");
+      providerSelect.disabled = true;
       const isCurrent = () => app === state && state.requestId === requestId && state.key === productKey();
       query("#xz-analyze").disabled = true;
       query("#xz-analyze").textContent = "正在估价…";
       query("#xz-cancel-analysis").classList.remove("xz-hidden");
       query("#xz-status").textContent = "正在读取商品并生成估价，模型服务可能产生少量费用。";
       query("#xz-entry-label").textContent = "正在估价…";
+      progress.scrollIntoView({ block: "nearest" });
 
       try {
         renderProduct();
@@ -738,21 +1003,30 @@
           productKey: state.key,
           forceRefresh: Boolean(state.result),
           product: state.product,
+          images,
+          imageConsent: images.length ? { providerId, model, baseUrl } : undefined,
           supplemental: query("#xz-supplemental").value
         });
         if (!isCurrent()) return;
         state.providerName = response.providerName;
-        renderResult({ ...response.result, pagePrice: state.product.price });
+        renderResult({ ...response.result, pagePrice: state.product.price, localPrices: response.comparison });
+        if (!drawer.inert) query("#xz-status").scrollIntoView({ block: "start" });
         query("#xz-status").textContent = response.cachedAt
           ? `已使用本地缓存（${new Date(response.cachedAt).toLocaleString("zh-CN")}），重新估价将请求模型。`
-          : "估价已完成。";
+          : images.length ? `图文估价已完成（${images.length} 张图）。` : "估价已完成。";
       } catch (error) {
         if (!isCurrent()) return;
-        query("#xz-status").textContent = error.message;
-        query("#xz-entry-label").textContent = "AI 估价";
+        query("#xz-status").textContent = error.message + (state.result ? " 下方保留上次估价。" : "");
+        query("#xz-entry-label").textContent = state.result ? "查看上次估价" : "AI 估价";
         toast(error.message);
       } finally {
+        window.clearInterval(timer);
+        progress.classList.add("xz-hidden");
+        query("#xz-preview").textContent = "";
+        resultRoot.classList.remove("xz-hidden");
+        providerSelect.disabled = false;
         state.analyzing = false;
+        photos.lock(false);
         state.requestId = null;
         query("#xz-analyze").disabled = false;
         query("#xz-analyze").textContent = state.result ? "重新估价" : "开始估价";
@@ -792,7 +1066,9 @@
     });
     query("#xz-settings").addEventListener("click", () => void openOptions());
     query("#xz-open-options").addEventListener("click", () => void openOptions());
-    query("#xz-analyze").addEventListener("click", startAnalysis);
+    query("#xz-analyze").addEventListener("click", (event) => {
+      if (event.isTrusted) void startAnalysis();
+    });
     query("#xz-cancel-analysis").addEventListener("click", async () => {
       if (!state.requestId) return;
       await send({ type: "CANCEL_ANALYSIS", requestId: state.requestId });
@@ -817,6 +1093,11 @@
     renderProviders();
     clearResult();
     app = state;
+    if (/^\d{1,30}$/.test(itemId)) {
+      query("#xz-watch").hidden = false;
+      state.syncFavorites = (items) => showFavorite(items?.find((item) => item.id === itemId));
+      void watch("get");
+    }
     return state;
   }
 
@@ -845,6 +1126,16 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "ANALYSIS_PROGRESS") {
+      if (app?.analyzing && app.requestId === message.requestId && app.key === productKey()) {
+        const root = app.shadow;
+        root.querySelector("#xz-stage").textContent = message.retry
+          ? "正在重试估价" : message.summary ? "摘要预览 · 待校验" : "正在接收估价";
+        root.querySelector("#xz-preview").textContent = message.summary || "";
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
     if (message?.type === "OPEN_PANEL") {
       void initialize({ forceOpen: true }).then(() => sendResponse({ ok: true }));
       return true;
@@ -857,6 +1148,7 @@
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "local" && changes.xianzhiFavorites) app?.syncFavorites?.(changes.xianzhiFavorites.newValue);
     if (area !== "local" || !changes.xianzhiSettings || !app) return;
     const current = app;
     void send({ type: "GET_PUBLIC_SETTINGS" }).then((response) => {

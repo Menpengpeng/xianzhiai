@@ -83,8 +83,25 @@
             <input id="temperature" type="range" min="0" max="1" step="0.1">
           </label>
 
+          <div>
+            <label class="active-provider">
+              <input id="stream-enabled" type="checkbox">
+              流式显示估价摘要
+            </label>
+            <small>仅对当前提供商生效，保存后启用。需要支持 SSE 的模型接口，价格在完整校验后显示。</small>
+          </div>
+
           <div class="docs-row">
             <a id="docs-link" target="_blank" rel="noreferrer">查看提供商官方文档</a>
+          </div>
+
+          <div class="vision-check">
+            <div>
+              <strong>图片识别测试</strong>
+              <small>向当前模型发送一张随机数字图，可能产生费用。不会使用商品图或本地文件。</small>
+              <div id="vision-status" role="status"></div>
+            </div>
+            <button class="button" id="test-vision" type="button">测试图片识别</button>
           </div>
 
           <div class="actions">
@@ -121,7 +138,7 @@
     <section class="danger-zone">
       <div>
         <h2>重置本地数据</h2>
-        <p>清除全部 API Key、模型配置、估价缓存和关闭记录，恢复首次安装状态。</p>
+        <p>清除全部 API Key、模型配置、商品收藏、估价缓存和关闭记录，恢复首次安装状态。</p>
       </div>
       <button class="button danger" id="reset-all" type="button">全部重置</button>
     </section>

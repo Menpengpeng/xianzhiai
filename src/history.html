@@ -9,17 +9,33 @@
 <body>
   <main>
     <header><img src="../icons/icon48.png" alt="">闲值 AI</header>
+    <details class="favorites">
+      <summary id="favorites-heading">我的收藏</summary>
+      <p>再次访问商品时更新标价。价格来自页面识别，请以商品详情为准。</p>
+      <div id="favorites" aria-live="polite"></div>
+      <button id="clear-favorites" disabled>清空收藏</button>
+    </details>
     <div class="bar">
       <h1>估价记录</h1>
       <button id="clear">清空记录和缓存</button>
     </div>
-    <p>仅显示本机最近 24 小时的估价，最多 50 条。勾选 2～3 条记录即可并排对比。</p>
+    <p>仅显示本机最近 24 小时的估价，最多 50 条。勾选 2～3 条记录即可并排对比。相似商品按全部记录匹配，不受筛选条件限制，请核对型号、成色及配件。</p>
+    <div class="filters">
+      <input type="search" id="search" aria-label="搜索商品标题或模型" placeholder="搜索商品标题或模型">
+      <select id="mode" aria-label="估价方式">
+        <option value="all">全部方式</option>
+        <option value="text">仅文字</option>
+        <option value="image">仅图文</option>
+      </select>
+      <button id="export" disabled>导出筛选结果 CSV</button>
+    </div>
     <div class="bar">
       <strong id="status" role="status">正在读取…</strong>
       <button id="reset" disabled>取消选择</button>
     </div>
     <div id="comparison"></div>
     <section id="records" aria-label="估价记录"></section>
+    <p id="empty" hidden>没有匹配的记录。请更换关键词或估价方式。</p>
     <p>页面价为估价时的标价。AI 建议仅供参考，不代表实时成交价或鉴定结论。</p>
   </main>
   <script src="page-utils.js"></script>

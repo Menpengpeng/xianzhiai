@@ -111,6 +111,18 @@
       : `页面价低于建议价 ${percent}%`;
   }
 
+  function customOffer(value, pagePrice) {
+    const input = value.trim();
+    const amount = Number(input);
+    if (!/^\d{1,9}(?:\.\d{1,2})?$/.test(input) || amount <= 0) {
+      return { error: "请输入大于零的金额，最多保留两位小数。" };
+    }
+    if (Number.isFinite(pagePrice) && amount >= pagePrice) {
+      return { error: "议价金额需低于页面价，请核对后再复制。" };
+    }
+    return { text: `您好，这件商品我挺喜欢的，¥${amount} 可以出吗？方便再确认一下成色和配件吗？` };
+  }
+
   function negotiationOptions(result) {
     const offer = result.suggestedPrice > 0 && result.pagePrice > result.suggestedPrice;
     return [
@@ -123,6 +135,7 @@
   }
 
   globalThis.XianzhiPageUtils = Object.freeze({
+    customOffer,
     negotiationOptions,
     comparePrice,
     toPrice,
